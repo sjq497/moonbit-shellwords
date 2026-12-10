@@ -2,7 +2,7 @@
 //
 // Every `posix` column below was produced by this library, expanded by a real
 // POSIX shell and compared byte for byte with the input value:
-//   GNU bash, version 5.2.37(2)-release (x86_64-pc-cygwin)
+//   GNU bash, version 5.3.20(1)-release (x86_64-pc-cygwin)
 // Every `powershell` column marked `checked: true` was expanded by:
 //   5.1.26100.9818
 // The `cmd` column follows the documented CreateProcess/MSVCRT argument
@@ -177,28 +177,28 @@ let verified_cases : Array[VerifiedCase] = [
     input: "a|b",
     posix: "'a|b'",
     powershell: "'a|b'",
-    cmd: "a|b",
+    cmd: "\"a|b\"",
     powershell_checked: true,
   },
   {
     input: "a&b",
     posix: "'a&b'",
     powershell: "'a&b'",
-    cmd: "a&b",
+    cmd: "\"a&b\"",
     powershell_checked: true,
   },
   {
     input: "a>b",
     posix: "'a>b'",
     powershell: "'a>b'",
-    cmd: "a>b",
+    cmd: "\"a>b\"",
     powershell_checked: true,
   },
   {
     input: "a<b",
     posix: "'a<b'",
     powershell: "'a<b'",
-    cmd: "a<b",
+    cmd: "\"a<b\"",
     powershell_checked: true,
   },
   {
@@ -254,7 +254,7 @@ let verified_cases : Array[VerifiedCase] = [
     input: "line\nbreak",
     posix: "'line\nbreak'",
     powershell: "'line\nbreak'",
-    cmd: "line\nbreak",
+    cmd: "\"line\nbreak\"",
     powershell_checked: true,
   },
   {
@@ -317,7 +317,7 @@ let verified_cases : Array[VerifiedCase] = [
     input: "semi;colon&amp|pipe",
     posix: "'semi;colon&amp|pipe'",
     powershell: "'semi;colon&amp|pipe'",
-    cmd: "semi;colon&amp|pipe",
+    cmd: "\"semi;colon&amp|pipe\"",
     powershell_checked: true,
   },
   {

@@ -150,13 +150,26 @@ pub fn quote_posix_mixed(value : String) -> String {
 }
 
 ///|
+/// Characters that `cmd.exe` treats as syntax unless the whole word is quoted.
+///
+/// `%` and `!` are deliberately absent: `cmd.exe` expands them even inside
+/// double quotes, so quoting cannot neutralise them (see `README.md`).
+fn cmd_needs_quotes(c : Char) -> Bool {
+  match c {
+    ' ' | '\t' | '"' | '&' | '|' | '<' | '>' | '^' | '(' | ')' => true
+    _ => c == '\n' || c == '\r'
+  }
+}
+
+///|
 /// Quote one argument for the Windows `cmd.exe` command line / `CreateProcess`
 /// argv convention.
 ///
-/// Values that contain no space, tab or double quote are returned untouched.
-/// Otherwise the value is wrapped in double quotes and every backslash run that
-/// precedes a quote (or the closing quote) is doubled, which is what the C
-/// runtime argument parser expects.
+/// Values that contain no space, tab, double quote or `cmd.exe` metacharacter
+/// (`&`, `|`, `<`, `>`, `^`, `(`, `)`) are returned untouched. Otherwise the
+/// value is wrapped in double quotes and every backslash run that precedes a
+/// quote (or the closing quote) is doubled, which is what the C runtime
+/// argument parser expects.
 ///
 /// Note that `cmd.exe` expands `%VAR%` before the program ever sees the
 /// argument. That expansion happens inside double quotes too, so it is outside
@@ -164,7 +177,7 @@ pub fn quote_posix_mixed(value : String) -> String {
 pub fn quote_cmd(value : String) -> String {
   let mut needs_quotes = value.length() == 0
   for c in value {
-    if c == ' ' || c == '\t' || c == '"' {
+    if cmd_needs_quotes(c) {
       needs_quotes = true
     }
   }
