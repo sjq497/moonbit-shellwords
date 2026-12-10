@@ -42,7 +42,8 @@ test "command: builder chaining" {
   assert_eq(cmd.argv(), ["ls", "-l", "my dir"])
   assert_eq(cmd.render(@shellwords.Shell::Posix), "ls -l 'my dir'")
   assert_eq(cmd.render(@shellwords.Shell::Cmd), "ls -l \"my dir\"")
-  assert_eq(cmd.render(@shellwords.Shell::PowerShell), "ls -l 'my dir'")
+  // PowerShell would bind `-l` as a parameter, so it must be quoted.
+  assert_eq(cmd.render(@shellwords.Shell::PowerShell), "ls '-l' 'my dir'")
 }
 
 ///|
