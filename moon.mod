@@ -6,7 +6,7 @@ version = "0.1.0"
 
 readme = "README.md"
 
-repository = "https://github.com/yg/moonbit-shellwords"
+repository = "https://github.com/sjq497/moonbit-shellwords"
 
 license = "Apache-2.0"
 

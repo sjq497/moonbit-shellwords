@@ -1,6 +1,6 @@
 # shellwords — MoonBit 命令行参数引用与切分工具库
 
-[![CI](https://github.com/yg/moonbit-shellwords/actions/workflows/ci.yml/badge.svg)](https://github.com/yg/moonbit-shellwords/actions/workflows/ci.yml)
+[![CI](https://github.com/sjq497/moonbit-shellwords/actions/workflows/ci.yml/badge.svg)](https://github.com/sjq497/moonbit-shellwords/actions/workflows/ci.yml)
 [![license](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](#许可证)
 [![mooncakes](https://img.shields.io/badge/mooncakes.io-yg%2Fshellwords-2ea44f)](https://mooncakes.io/docs/yg/shellwords)
 
@@ -221,7 +221,7 @@ CI（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）在三个操作系
 ## 从源码构建
 
 ```bash
-git clone https://github.com/yg/moonbit-shellwords.git
+git clone https://github.com/sjq497/moonbit-shellwords.git
 cd moonbit-shellwords
 moon update
 moon check --deny-warn
