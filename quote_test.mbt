@@ -100,6 +100,21 @@ test "quote_cmd: shell metacharacters are quoted" {
 }
 
 ///|
+test "quote_powershell: leading dash and dot are quoted" {
+  assert_eq(@shellwords.quote_powershell("-n"), "'-n'")
+  assert_eq(@shellwords.quote_powershell("--verbose"), "'--verbose'")
+  assert_eq(@shellwords.quote_powershell("-"), "'-'")
+  assert_eq(@shellwords.quote_powershell("."), "'.'")
+  assert_eq(@shellwords.quote_powershell(".."), "'..'")
+  assert_eq(
+    @shellwords.Shell::PowerShell.join(["Write-Output", "-n"]),
+    "Write-Output '-n'",
+  )
+  // A dash that is not leading stays bare.
+  assert_eq(@shellwords.quote_powershell("a-b"), "a-b")
+}
+
+///|
 test "quote_powershell: bare and quoted" {
   assert_eq(@shellwords.quote_powershell("hello"), "hello")
   assert_eq(@shellwords.quote_powershell("C:\\temp\\x.txt"), "C:\\temp\\x.txt")

@@ -274,9 +274,9 @@ let verified_cases : Array[VerifiedCase] = [
   {
     input: "-n",
     posix: "-n",
-    powershell: "-n",
+    powershell: "'-n'",
     cmd: "-n",
-    powershell_checked: false,
+    powershell_checked: true,
   },
   {
     input: "%PATH%",

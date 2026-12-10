@@ -212,18 +212,36 @@ pub fn quote_cmd(value : String) -> String {
 }
 
 ///|
+/// Whether `value` can be emitted bare in PowerShell argument position.
+///
+/// A leading `-` would bind as a parameter name and a bare `.` / `..` would be
+/// the dot-sourcing operator, so both must be quoted even though every
+/// character in them is otherwise safe.
+fn is_powershell_safe_word(value : String) -> Bool {
+  if value == "" || value == "." || value == ".." {
+    return false
+  }
+  let chars = value.to_array()
+  if chars[0] == '-' {
+    return false
+  }
+  for c in chars {
+    if !is_powershell_safe(c) {
+      return false
+    }
+  }
+  true
+}
+
+///|
 /// Quote one argument for PowerShell (5.1 and 7+).
 ///
 /// Uses single quotes and doubles embedded single quotes, which is the only
-/// quoting form PowerShell treats as fully literal.
+/// quoting form PowerShell treats as fully literal. Values that start with `-`
+/// (parameter binding) or that are exactly `.` / `..` (dot sourcing) are quoted
+/// as well, even though all their characters are otherwise safe.
 pub fn quote_powershell(value : String) -> String {
-  let mut safe = value.length() > 0
-  for c in value {
-    if !is_powershell_safe(c) {
-      safe = false
-    }
-  }
-  if safe {
+  if is_powershell_safe_word(value) {
     return value
   }
   let buf = StringBuilder()
