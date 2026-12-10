@@ -7,6 +7,9 @@ shell produced with the original value. Cases that the shell reproduces exactly
 are written to ``verified_cases.mbt`` as a table driven MoonBit test, together
 with the tool versions that were used, so the check stays reproducible.
 
+This file must stay UTF-8: the corpus contains CJK text and an emoji, and
+re-encoding it through a GBK console silently mangles those entries.
+
 Usage (from the repository root):
 
     python scripts/verify_against_shell.py            # verify + regenerate
@@ -83,9 +86,9 @@ CORPUS = [
     "--flag=value",
     "-n",
     "%PATH%",
-    "涓枃 鍙傛暟",
-    "绌烘牸 鍒嗛殧",
-    "emoji 馃崳 roll",
+    "中文 参数",
+    "空格 分隔",
+    "emoji 🍣 roll",
     "quote'and\"mix",
     "semi;colon&amp|pipe",
     "  ",
