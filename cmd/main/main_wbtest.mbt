@@ -48,3 +48,15 @@ test "cli: --shell needs a known value" {
   assert_eq(parse_error(["--shell"]), "--shell needs a value")
   assert_eq(parse_error(["--shell", "fish"]), "unknown shell: fish")
 }
+
+///|
+test "cli: json helpers quote, escape and nest" {
+  assert_eq(json_string("a b"), "\"a b\"")
+  assert_eq(json_string("a \"b\""), "\"a \\\"b\\\"\"")
+  assert_eq(json_escape("a\tb"), "a\\tb")
+  assert_eq(json_array(["a", "b"]), "[\"a\", \"b\"]")
+  assert_eq(
+    json_object([("posix", json_string("x")), ("cmd", json_string("y"))]),
+    "{\"posix\": \"x\", \"cmd\": \"y\"}",
+  )
+}

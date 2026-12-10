@@ -61,9 +61,24 @@ fn json_escape(text : String) -> String {
 fn json_array(values : Array[String]) -> String {
   let parts : Array[String] = []
   for value in values {
-    parts.push("\"" + json_escape(value) + "\"")
+    parts.push(json_string(value))
   }
   "[" + parts.join(", ") + "]"
+}
+
+///|
+fn json_string(value : String) -> String {
+  "\"" + json_escape(value) + "\""
+}
+
+///|
+fn json_object(entries : Array[(String, String)]) -> String {
+  let parts : Array[String] = []
+  for entry in entries {
+    let (key, value) = entry
+    parts.push(json_string(key) + ": " + value)
+  }
+  "{" + parts.join(", ") + "}"
 }
 
 ///|
@@ -107,12 +122,24 @@ fn quote_values(
   json : Bool,
 ) -> Unit {
   if show_all {
-    for current in @lib.all_shells() {
-      let parts : Array[String] = []
-      for value in values {
-        parts.push(current.quote(value))
+    if json {
+      let entries : Array[(String, String)] = []
+      for current in @lib.all_shells() {
+        let parts : Array[String] = []
+        for value in values {
+          parts.push(current.quote(value))
+        }
+        entries.push((current.name(), json_array(parts)))
       }
-      println(current.name() + ": " + parts.join(" "))
+      println(json_object(entries))
+    } else {
+      for current in @lib.all_shells() {
+        let parts : Array[String] = []
+        for value in values {
+          parts.push(current.quote(value))
+        }
+        println(current.name() + ": " + parts.join(" "))
+      }
     }
     return
   }
@@ -138,10 +165,19 @@ fn join_values(
   values : Array[String],
   shell : @lib.Shell?,
   show_all : Bool,
+  json : Bool,
 ) -> Unit {
   if show_all {
-    for current in @lib.all_shells() {
-      println(current.name() + ": " + current.join(values))
+    if json {
+      let entries : Array[(String, String)] = []
+      for current in @lib.all_shells() {
+        entries.push((current.name(), json_string(current.join(values))))
+      }
+      println(json_object(entries))
+    } else {
+      for current in @lib.all_shells() {
+        println(current.name() + ": " + current.join(values))
+      }
     }
     return
   }
@@ -149,7 +185,12 @@ fn join_values(
     Some(value) => value
     None => @lib.Shell::Posix
   }
-  println(chosen.join(values))
+  let line = chosen.join(values)
+  if json {
+    println(json_string(line))
+  } else {
+    println(line)
+  }
 }
 
 ///|
@@ -255,7 +296,7 @@ fn dispatch(
       if positional.length() == 0 {
         return fail("join needs at least one argument")
       }
-      join_values(positional, flags.shell, flags.all)
+      join_values(positional, flags.shell, flags.all, flags.json)
     }
     _ => fail("unknown subcommand: " + command)
   }
