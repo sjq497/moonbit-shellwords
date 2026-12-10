@@ -76,6 +76,27 @@ test "command: derived builders leave the base untouched" {
 }
 
 ///|
+test "command: PowerShell uses the call operator for a quoted program" {
+  let cmd = @shellwords.Command::new("C:\\Program Files\\tool.exe").arg("-x")
+  assert_eq(
+    cmd.render(@shellwords.Shell::PowerShell),
+    "& 'C:\\Program Files\\tool.exe' '-x'",
+  )
+  // No call operator when the program name can stay bare.
+  assert_eq(
+    @shellwords.Command::new("moon")
+    .arg("test")
+    .render(@shellwords.Shell::PowerShell),
+    "moon test",
+  )
+  // Other dialects never need the call operator.
+  assert_eq(
+    cmd.render(@shellwords.Shell::Posix),
+    "'C:\\Program Files\\tool.exe' -x",
+  )
+}
+
+///|
 test "command: render_redirect quotes the target" {
   let cmd = @shellwords.Command::new("moon").arg("test")
   assert_eq(
