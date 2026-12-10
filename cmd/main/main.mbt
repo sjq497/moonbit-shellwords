@@ -1,9 +1,9 @@
 // `shellwords` command line interface.
 //
 // Usage:
-//   shellwords split   [--comments] [--json] <command-line>
-//   shellwords quote   [--shell <posix|cmd|powershell>] <value>...
-//   shellwords join    [--shell <posix|cmd|powershell>] <arg>...
+//   shellwords split   [--comments] [--json] [--] <command-line>
+//   shellwords quote   [--shell <posix|cmd|powershell>] [--] <value>...
+//   shellwords join    [--shell <posix|cmd|powershell>] [--] <arg>...
 //   shellwords help
 
 ///|
@@ -11,15 +11,19 @@ let usage : String =
   #|shellwords - quote, escape and split shell command lines
   #|
   #|Usage:
-  #|  shellwords split [--comments] [--json] <command-line>
-  #|  shellwords quote [--shell <posix|cmd|powershell>] <value>...
-  #|  shellwords join  [--shell <posix|cmd|powershell>] <arg>...
+  #|  shellwords split [--comments] [--json] [--] <command-line>
+  #|  shellwords quote [--shell <posix|cmd|powershell>] [--] <value>...
+  #|  shellwords join  [--shell <posix|cmd|powershell>] [--] <arg>...
   #|  shellwords help
+  #|
+  #|`--` ends option parsing: everything after it is data, even when it starts
+  #|with `-`.
   #|
   #|Examples:
   #|  shellwords split "git commit -m 'hello world'"
   #|  shellwords quote --shell posix "hello world"
   #|  shellwords join --shell cmd git commit -m "hello world"
+  #|  shellwords quote -- -n
   #|
 
 ///|
@@ -149,31 +153,56 @@ fn join_values(
 }
 
 ///|
-fn run(args : Array[String]) -> Unit {
-  if args.length() == 0 {
-    fail("missing subcommand")
-  }
-  let command = args[0]
-  let rest = args[1:]
-  if command == "help" || command == "--help" || command == "-h" {
-    println(usage)
-    return
-  }
+/// Parsed command line options.
+struct Flags {
+  shell : @lib.Shell?
+  comments : Bool
+  json : Bool
+  all : Bool
+}
+
+///|
+/// Options plus the positional arguments that follow them.
+struct Parsed {
+  flags : Flags
+  positional : Array[String]
+}
+
+///|
+/// Whether `token` looks like an option (`-c`, `--json`) rather than data.
+fn looks_like_option(token : String) -> Bool {
+  let chars = token.to_array()
+  chars.length() > 1 && chars[0] == '-'
+}
+
+///|
+/// Parse the tokens after the subcommand.
+///
+/// `--` ends option parsing, so a following `-c` or `--json` stays data; an
+/// unknown option is an error instead of being silently treated as an argument.
+fn parse_flags(rest : Array[String]) -> Result[Parsed, String] {
   let mut shell : @lib.Shell? = None
   let mut comments = false
   let mut json = false
   let mut show_all = false
   let positional : Array[String] = []
+  let mut only_positional = false
   let mut i = 0
   while i < rest.length() {
     let token = rest[i]
-    if token == "--shell" || token == "-s" {
+    if only_positional {
+      positional.push(token)
+      i = i + 1
+    } else if token == "--" {
+      only_positional = true
+      i = i + 1
+    } else if token == "--shell" || token == "-s" {
       if i + 1 >= rest.length() {
-        fail("--shell needs a value")
+        return Err("--shell needs a value")
       }
       match @lib.Shell::parse(rest[i + 1]) {
-        Some(parsed) => shell = Some(parsed)
-        None => fail("unknown shell: " + rest[i + 1])
+        Some(value) => shell = Some(value)
+        None => return Err("unknown shell: " + rest[i + 1])
       }
       i = i + 2
     } else if token == "--comments" || token == "-c" {
@@ -185,31 +214,67 @@ fn run(args : Array[String]) -> Unit {
     } else if token == "--all" || token == "-a" {
       show_all = true
       i = i + 1
+    } else if looks_like_option(token) {
+      return Err(
+        "unknown option: \{token} (put data that starts with `-` after `--`)",
+      )
     } else {
       positional.push(token)
       i = i + 1
     }
   }
+  Ok({ flags: { shell, comments, json, all: show_all, }, positional, })
+}
+
+///|
+/// Run one subcommand with already parsed options.
+fn dispatch(
+  command : String,
+  flags : Flags,
+  positional : Array[String],
+) -> Unit {
   match command {
     "split" => {
       if positional.length() == 0 {
-        fail("split needs a command line")
+        return fail("split needs a command line")
       }
-      show_split(positional.join(" "), comments, json)
+      if positional.length() > 1 {
+        return fail(
+          "split takes a single command line; quote it so it stays one argument",
+        )
+      }
+      show_split(positional[0], flags.comments, flags.json)
     }
     "quote" => {
       if positional.length() == 0 {
-        fail("quote needs at least one value")
+        return fail("quote needs at least one value")
       }
-      quote_values(positional, shell, show_all, json)
+      quote_values(positional, flags.shell, flags.all, flags.json)
     }
     "join" => {
       if positional.length() == 0 {
-        fail("join needs at least one argument")
+        return fail("join needs at least one argument")
       }
-      join_values(positional, shell, show_all)
+      join_values(positional, flags.shell, flags.all)
     }
     _ => fail("unknown subcommand: " + command)
+  }
+}
+
+///|
+fn run(args : Array[String]) -> Unit {
+  if args.length() == 0 {
+    return fail("missing subcommand")
+  }
+  let command = args[0]
+  let rest = args[1:].to_owned()
+  if command == "help" || command == "--help" || command == "-h" {
+    println(usage)
+    return
+  }
+  match parse_flags(rest) {
+    Err(message) => fail(message)
+    Ok(parsed) => dispatch(command, parsed.flags, parsed.positional)
   }
 }
 

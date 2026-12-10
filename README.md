@@ -144,7 +144,16 @@ powershell: rm '-rf' 'my dir'
 $ moon run cmd/main -- split "a 'b"
 shellwords: unterminated single quote at character 2
 # 退出码 2
+
+$ moon run cmd/main -- quote -- -n        # `--` 之后一律按数据
+-n
+
+$ moon run cmd/main -- split --nope a b
+shellwords: unknown option: --nope (put data that starts with `-` after `--`)
+# 退出码 1
 ```
+
+参数解析：`--` 终止选项，其后的 `-c` / `--json` 都当数据；未知选项报错退出（码 1）；`split` 只接受**一个**命令行参数，多个时报错并提示用引号包住，不会静默拼接。
 
 ## 三种方言的具体规则
 
