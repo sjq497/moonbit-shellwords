@@ -75,8 +75,21 @@ pub fn Command::argv(self : Command) -> Array[String] {
 
 ///|
 /// Render the command line for the given shell.
+///
+/// PowerShell treats a quoted program name as a string expression, so a call
+/// operator is emitted when the program has to be quoted.
 pub fn Command::render(self : Command, shell : Shell) -> String {
-  shell.join(self.argv())
+  let line = shell.join(self.argv())
+  match shell {
+    PowerShell =>
+      // `'C:\Program Files\tool.exe' -x` is a syntax error without `&`.
+      if shell.quote(self.program) == self.program {
+        line
+      } else {
+        "& \{line}"
+      }
+    _ => line
+  }
 }
 
 ///|

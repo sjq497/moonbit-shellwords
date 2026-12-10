@@ -164,6 +164,7 @@ shellwords: unterminated single quote at character 2
 
 - 安全字符集之外一律单引号包裹，内部 `'` 写成 `''`；单引号内不做任何展开。
 - 以 `-` 开头的值（PowerShell 会当成参数名绑定）与整词 `.` / `..`（点源操作符）同样加引号，因此 `-n` 渲染为 `'-n'`，`Write-Output -n` 不会再把参数当成开关。
+- 程序名需要引号时（路径含空格），`Command::render` 会自动加调用符 `&`：`& 'C:\Program Files\tool.exe' '-x'`；只拼参数的 `Shell::join` 不加，需要自己补。
 
 ## 验证方式
 
