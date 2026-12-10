@@ -1,0 +1,243 @@
+# shellwords — MoonBit 命令行参数引用与切分工具库
+
+[![CI](https://github.com/yg/moonbit-shellwords/actions/workflows/ci.yml/badge.svg)](https://github.com/yg/moonbit-shellwords/actions/workflows/ci.yml)
+[![license](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](#许可证)
+[![mooncakes](https://img.shields.io/badge/mooncakes.io-yg%2Fshellwords-2ea44f)](https://mooncakes.io/docs/yg/shellwords)
+
+`shellwords` 是一个零依赖的纯 MoonBit 库，只解决一个反复出现、但很容易写错的工程问题：
+
+> 把一组参数（argv）安全地渲染成某个 shell 能正确执行的命令行，并把用户输入的命令行安全地切回 argv。
+
+支持三种方言：**POSIX sh**（bash/dash/zsh/ksh）、**Windows cmd.exe** 与 **PowerShell**。
+
+```moonbit
+let cmd = @shellwords.Command::new("cp")
+  .arg("-r")
+  .arg("src dir")
+  .arg("dst dir")
+println(cmd.render(@shellwords.Shell::Posix)) // cp -r 'src dir' 'dst dir'
+println(cmd.render(@shellwords.Shell::Cmd))   // cp -r "src dir" "dst dir"
+```
+
+## 项目目标
+
+几乎每个 CLI 工具、构建脚本、CI 配置或 Agent 工具链都要"拼命令行"。直接字符串拼接会在空格、引号、反斜杠、`$`、`%` 处出错，轻则参数被截断，重则把用户输入当成语法执行（命令注入）。而这些规则在各个 shell 之间并不兼容：
+
+| 场景 | 直接拼接的结果 | 正确结果 |
+| --- | --- | --- |
+| `hello world` | 被拆成两个参数 | `'hello world'` |
+| `it's` | 单引号被提前闭合 | `'it'\''s'` |
+| `a b\` | 结尾反斜杠吃掉引号 | `"a b\\"` |
+| `$HOME` | 被 shell 展开 | `'$HOME'` |
+| `%PATH%` | 被 cmd.exe 展开 | 见[规则说明](#三种方言的具体规则) |
+
+本项目把这个"小事"做成一个边界清晰、可测试、可复现的库：纯函数、无 I/O、无第三方依赖，编译到 wasm / wasm-gc / js / native 均可。
+
+## 特性
+
+- **切分（splitting）**：完整实现 POSIX XCU 2.2 的词识别规则——单引号、双引号、反斜杠转义、`\`+换行续行、可选 `#` 注释、空参数（`''`）保留；出错时给出**字符位置**与原因。
+- **引用（quoting）**：POSIX、cmd.exe、PowerShell 三套规则，外加 `quote_posix_mixed`（尽量少加引号的"可读版"）与 `escape_posix_double_quoted`（嵌在 `"..."` 里的转义）。
+- **命令构造器**：`Command` 保存原始 argv，渲染时才转义，因此同一条命令可以一次渲染成三种 shell 的写法。
+- **质量**：41 个测试（含 QuickCheck 属性测试）、核心包 100% 行覆盖、并与真实的 **bash 5.2** 和 **Windows PowerShell 5.1** 逐字节对比验证（见[验证方式](#验证方式)）。
+- **零依赖**：库本身只依赖 MoonBit 标准库，测试包额外使用 `moonbitlang/core/quickcheck`。
+
+## 安装
+
+```bash
+moon add yg/shellwords
+```
+
+或在 `moon.mod` 中声明：
+
+```moonbit
+import {
+  "yg/shellwords@0.1.0",
+}
+```
+
+然后在代码中 `@shellwords.split(...)`。发布到 mooncakes.io 的包名为 `yg/shellwords`。
+
+## 快速开始
+
+完整可运行示例见 [`examples/basic.mbt`](examples/basic.mbt)：
+
+```bash
+moon run examples
+```
+
+```text
+argument      : it's a "test" $HOME `whoami`
+posix quoting: 'it'\''s a "test" $HOME `whoami`'
+cmd quoting: "it's a \"test\" $HOME `whoami`"
+powershell quoting: 'it''s a "test" $HOME `whoami`'
+
+posix         : moon test --package 'my package'
+cmd.exe       : moon test --package "my package"
+powershell    : moon test --package 'my package'
+
+input         : git commit -m 'fix: handle spaces' --amend
+argc          : 5
+argv[0]       : git
+argv[1]       : commit
+argv[2]       : -m
+argv[3]       : fix: handle spaces
+argv[4]       : --amend
+
+render        : cp -r 'src dir' 'dst dir'
+roundtrip ok  : true
+```
+
+最小用法：
+
+```moonbit
+// 1) argv -> 命令行
+let line = @shellwords.Shell::Posix.join(["git", "commit", "-m", "fix: it's fine"])
+
+// 2) 命令行 -> argv（回到原来的四个元素）
+let argv = @shellwords.split(line).unwrap()
+
+// 3) 单独引用一个参数
+let quoted = @shellwords.quote_cmd("C:\\Program Files") // "C:\Program Files"
+```
+
+## API
+
+| 名称 | 说明 |
+| --- | --- |
+| `split(String) -> Result[Array[String], SplitError]` | 按 POSIX 规则切分命令行 |
+| `split_with(String, comments? : Bool)` | 同上，可开启 `#` 注释 |
+| `split_or_empty(String) -> Array[String]` | 失败时返回空数组的便捷封装 |
+| `quote_posix(String) -> String` | 需要时才加单引号（安全字符集与 Python `shlex.quote` 一致） |
+| `quote_posix_always(String)` | 始终单引号包裹 |
+| `quote_posix_mixed(String)` | 只给"必须加引号"的片段加引号，结果更易读 |
+| `escape_posix_double_quoted(String)` | 用于 `"..."` 内部的转义 |
+| `quote_cmd(String) -> String` | cmd.exe / `CreateProcess` 的参数规则 |
+| `quote_powershell(String) -> String` | 单引号 + `''` 转义 |
+| `Shell::{Posix, Cmd, PowerShell}` | 方言分发：`quote`、`join`、`name`、`parse` |
+| `Command::new(program).arg(...).args([...])` | 命令构造器；`render(shell)`、`argv()`、`arg_count()`、`render_redirect(shell, path)` |
+| `SplitError::{kind, position, describe()}` | 结构化的错误：`UnterminatedSingleQuote` / `UnterminatedDoubleQuote` / `TrailingEscape` |
+
+## 命令行工具
+
+仓库自带一个可执行示例 `cmd/main`，既演示 API，也可以直接当小工具用：
+
+```bash
+$ moon run cmd/main -- split "git commit -m 'hello world'"
+git
+commit
+-m
+hello world
+
+$ moon run cmd/main -- split --json "a '' b"
+["a", "", "b"]
+
+$ moon run cmd/main -- quote --all "it's"
+posix: 'it'\''s'
+cmd: it's
+powershell: 'it''s'
+
+$ moon run cmd/main -- join --all rm -rf "my dir"
+posix: rm -rf 'my dir'
+cmd: rm -rf "my dir"
+powershell: rm -rf 'my dir'
+
+$ moon run cmd/main -- split "a 'b"
+shellwords: unterminated single quote at character 2
+# 退出码 2
+```
+
+## 三种方言的具体规则
+
+**POSIX sh**（`sh`/`bash`/`dash`/`zsh`/`ksh`）
+
+- 拆词：空白分隔；`'...'` 内容全字面；`"..."` 内只识别 `\` 对 `$`、`` ` ``、`"`、`\`、换行的转义；引号外的 `\x` 表示 `x` 字面；`\`+换行是续行（直接删除）；`#` 仅当位于词首才是注释（`split` 默认关闭注释）。
+- 引用：安全字符集 `[A-Za-z0-9@%+=:,./_-]` 之外一律单引号包裹，内部的 `'` 写成 `'\''`。
+- 已验证：本库的输出由 GNU bash 5.2 展开后与原字符串逐字节相同。
+
+**Windows cmd.exe**（`CreateProcess` + MSVCRT 参数解析）
+
+- 含空格、制表符或双引号时整体加双引号；引号前的反斜杠串翻倍，结尾反斜杠翻倍（否则会吃掉收尾引号）。
+- 已知限制：cmd.exe 会在引号内也展开 `%VAR%`，本库**不**做该层转义——该行为取决于调用方是否需要保留变量语义，详见下文"设计与边界"。
+
+**PowerShell**（5.1 与 7+）
+
+- 安全字符集之外一律单引号包裹，内部 `'` 写成 `''`；单引号内不做任何展开。
+
+## 验证方式
+
+除了常规单测，仓库里有两层"对抗性"验证，都可以复现：
+
+1. **与真实 shell 对比**：`scripts/verify_against_shell.py` 取 44 个刁钻输入（空串、纯空格、单/双引号、反斜杠串、`$`、反引号、分号、管道、`\n`、`\t`、CJK、emoji……），让本库生成引用形式，交给真实 shell 展开，再逐字节比对，并把通过的结果写成 `verified_cases_test.mbt` 表格测试。生成文件的头部记录了验证时的 shell 版本。
+2. **属性测试**：用 `moonbitlang/core/quickcheck` 随机生成任意字符串与 argv，验证
+   `split(join(argv)) == argv`、`split(quote(x)) == [x]`、以及"切分→再拼接→再切分"的稳定性。
+
+```bash
+# 重新跑真实 shell 比对并刷新 verified_cases_test.mbt
+python3 scripts/verify_against_shell.py
+
+# 只校验、不写文件（CI 用）
+python3 scripts/verify_against_shell.py --check
+```
+
+## 测试与覆盖率
+
+```bash
+moon check --deny-warn          # 静态检查（告警即失败）
+moon test --target all          # wasm / wasm-gc / js / native 四个后端
+moon test --enable-coverage     # 覆盖率插桩
+moon coverage analyze -p yg/shellwords
+# => All source files are fully covered
+```
+
+当前：**41 个测试全部通过**，核心包 `yg/shellwords` **行覆盖 100%**（`cmd/main` 与 `examples` 属于演示可执行包，未计入覆盖率门槛）。
+
+CI（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）在三个操作系统上跑 `moon check --deny-warn`、`moon fmt` 后 `git diff` 干净、`moon test --target all`（debug 与 release），另有三个独立作业：构建并运行示例、覆盖率门槛、真实 shell 比对。
+
+## 项目结构
+
+```text
+.
+├── moon.mod                     # 模块清单（名称、版本、许可证、关键字）
+├── moon.pkg                     # 库包（零依赖；测试包用 quickcheck）
+├── shell.mbt                    # Shell 方言枚举与分发
+├── quoting.mbt                  # 三种方言的引用/转义规则
+├── splitting.mbt                # POSIX 命令行切分与结构化错误
+├── command.mbt                  # Command 构造器
+├── *_test.mbt                   # 行为测试、属性测试、真实 shell 验证表
+├── cmd/main/                    # 可运行的命令行工具（示例 + 工具）
+├── examples/                    # 最小可运行示例（moon run examples）
+├── scripts/verify_against_shell.py
+├── verified_cases_test.mbt      # 由上面的脚本生成，请勿手改
+└── .github/workflows/ci.yml
+```
+
+## 设计与边界
+
+- **为什么 split 只做 POSIX**：`cmd.exe` 与 PowerShell 的命令行并不存在一个"与程序无关"的统一切分规则（前者取决于目标程序如何解析 `argv`，后者是完整的脚本语言）。因此本项目对这两者只提供**引用**，不提供伪精确的切分。
+- **`%VAR%` 与 `!VAR!`**：cmd.exe 在把参数交给程序之前就展开了 `%NAME%`（延迟展开下还有 `!NAME!`），这与引号无关。本库的 `quote_cmd` 只保证"一个参数能被目标程序原样收到"，若你的场景需要字面量 `%`，请在批处理层自行写成 `%%`——这是调用方的语义选择，库不做隐式改写。
+- **不做变量与命令替换**：`split` 不展开 `$VAR`、`$(cmd)`、反引号，也不做 glob。它只负责词法层，这样行为才是可预测、可测试的。
+- **错误而非静默修复**：未闭合引号、结尾反斜杠都返回带位置的错误，避免"看起来跑通了"的隐性错误。
+
+## 从源码构建
+
+```bash
+git clone https://github.com/yg/moonbit-shellwords.git
+cd moonbit-shellwords
+moon update
+moon check --deny-warn
+moon test --target all
+moon run examples
+```
+
+需要 MoonBit 工具链（`moonc` 版本 ≥ 0.10.16；本仓库在 `moon 0.1.20261207` / `moonc v1.0.0-rc2` 上验证）。
+
+> Windows 提示：若仓库路径包含非 ASCII 字符（例如中文目录），native 后端调用 C 编译器时可能因路径编码失败；把仓库放在纯 ASCII 路径下即可，wasm/js 后端不受影响。
+
+## 许可证
+
+Apache License 2.0，见 [LICENSE](LICENSE)。
+
+## 致谢
+
+- 词法规则依据 POSIX.1 XCU 2.2（Shell Command Language）与 `CreateProcess`/MSVCRT 的公开文档实现，代码为本项目原创。
+- 设计思路上参考了同类工具：Python 的 `shlex`（安全字符集）、Rust 的 `shell-words` 与 Go 的 `shellquote`（API 形状）；未复制其代码，许可证无冲突。
