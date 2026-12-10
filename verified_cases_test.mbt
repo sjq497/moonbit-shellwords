@@ -3,7 +3,8 @@
 // Every `posix` column below was produced by this library, expanded by a real
 // POSIX shell and compared byte for byte with the input value:
 //   GNU bash, version 5.3.20(1)-release (x86_64-pc-cygwin)
-// Every `powershell` column marked `checked: true` was expanded by:
+// Every `powershell` column was pasted in argument position and read back
+// from the receiving command's argv by:
 //   5.1.26100.9818
 // The `cmd` column follows the documented CreateProcess/MSVCRT argument
 // parsing rules and is covered by the golden tests instead.
@@ -45,7 +46,7 @@ let verified_cases : Array[VerifiedCase] = [
     posix: "hello",
     powershell: "hello",
     cmd: "hello",
-    powershell_checked: false,
+    powershell_checked: true,
   },
   {
     input: "hello world",
@@ -59,7 +60,7 @@ let verified_cases : Array[VerifiedCase] = [
     posix: "build/out.o",
     powershell: "build/out.o",
     cmd: "build/out.o",
-    powershell_checked: false,
+    powershell_checked: true,
   },
   {
     input: "a-b_c.d/e:f,g@h%i+j=k",
@@ -115,7 +116,7 @@ let verified_cases : Array[VerifiedCase] = [
     posix: "'back\\slash'",
     powershell: "back\\slash",
     cmd: "back\\slash",
-    powershell_checked: false,
+    powershell_checked: true,
   },
   {
     input: "C:\\Program Files\\tool",
@@ -129,7 +130,7 @@ let verified_cases : Array[VerifiedCase] = [
     posix: "'trailing\\'",
     powershell: "trailing\\",
     cmd: "trailing\\",
-    powershell_checked: false,
+    powershell_checked: true,
   },
   {
     input: "a\\\\\"b",
@@ -143,7 +144,7 @@ let verified_cases : Array[VerifiedCase] = [
     posix: "'double\\\\slash'",
     powershell: "double\\\\slash",
     cmd: "double\\\\slash",
-    powershell_checked: false,
+    powershell_checked: true,
   },
   {
     input: "$HOME",
