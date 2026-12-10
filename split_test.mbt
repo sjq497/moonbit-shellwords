@@ -4,7 +4,7 @@
 test "split: empty and blank input" {
   assert_eq(@shellwords.split("").unwrap(), [])
   assert_eq(@shellwords.split("   ").unwrap(), [])
-  assert_eq(@shellwords.split(" \t\n\r ").unwrap(), [])
+  assert_eq(@shellwords.split(" \t\n ").unwrap(), [])
 }
 
 ///|
@@ -12,7 +12,7 @@ test "split: plain words" {
   assert_eq(@shellwords.split("one").unwrap(), ["one"])
   assert_eq(@shellwords.split("one two three").unwrap(), ["one", "two", "three"])
   assert_eq(@shellwords.split("  one   two  ").unwrap(), ["one", "two"])
-  assert_eq(@shellwords.split("a\tb\nc\rd").unwrap(), ["a", "b", "c", "d"])
+  assert_eq(@shellwords.split("a\tb\nc\rd").unwrap(), ["a", "b", "c\rd"])
 }
 
 ///|
@@ -84,6 +84,22 @@ test "split: errors carry the offending position" {
   let dangling_in_quotes = @shellwords.split("\"ab\\").unwrap_err()
   assert_eq(dangling_in_quotes.kind, @shellwords.UnterminatedDoubleQuote)
   assert_eq(dangling_in_quotes.position, 0)
+}
+
+///|
+test "split: CRLF line endings and lone CR" {
+  // CRLF is one line break, so Windows command lines split correctly.
+  assert_eq(@shellwords.split("a\r\nb").unwrap(), ["a", "b"])
+  assert_eq(
+    @shellwords.split_with("echo hi # note\r\nnext", comments=true).unwrap(),
+    ["echo", "hi", "next"],
+  )
+  // A backslash-CRLF is a line continuation.
+  assert_eq(@shellwords.split("cmd \\\r\n  next").unwrap(), ["cmd", "next"])
+  // A lone CR is an ordinary character, exactly as in POSIX.
+  assert_eq(@shellwords.split("a\rb").unwrap(), ["a\rb"])
+  assert_eq(@shellwords.split("a\r").unwrap(), ["a\r"])
+  assert_eq(@shellwords.split("'a\rb'").unwrap(), ["a\rb"])
 }
 
 ///|

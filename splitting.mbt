@@ -41,6 +41,10 @@ pub fn SplitError::describe(self : SplitError) -> String {
 /// continuations and runs of blanks. `#` is *not* treated as a comment unless
 /// `comments` is enabled.
 ///
+/// CRLF counts as one line break so Windows command lines work; a lone CR is an
+/// ordinary character, exactly as in POSIX. `\` followed by LF or CRLF is a
+/// line continuation either way.
+///
 /// ```mbt check
 /// test "split" {
 ///   assert_eq(@shellwords.split("git commit -m 'hello world'").unwrap(), [
@@ -74,7 +78,10 @@ pub fn split_with(
   let mut i = 0
   while i < len {
     let c = chars[i]
-    if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+    // Only CRLF ends a line; a lone CR is an ordinary character in POSIX, so
+    // `a\rb` stays one word and `a\r\nb` becomes two.
+    let crlf = c == '\r' && i + 1 < len && chars[i + 1] == '\n'
+    if c == ' ' || c == '\t' || c == '\n' || crlf {
       if in_word {
         words.push(current.to_string())
         current.reset()
@@ -94,6 +101,9 @@ pub fn split_with(
       if escaped == '\n' {
         // Line continuation: removed without starting a word.
         i = i + 2
+      } else if escaped == '\r' && i + 2 < len && chars[i + 2] == '\n' {
+        // CRLF line continuation: the CR belongs to the line break.
+        i = i + 3
       } else {
         in_word = true
         current.write_char(escaped)
