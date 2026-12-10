@@ -189,7 +189,7 @@ moon coverage analyze -p yg/shellwords
 # => All source files are fully covered
 ```
 
-当前：**41 个测试全部通过**，核心包 `yg/shellwords` **行覆盖 100%**（`cmd/main` 与 `examples` 属于演示可执行包，未计入覆盖率门槛）。
+当前：**43 个测试全部通过**，核心包 `yg/shellwords` **行覆盖 100%**（`cmd/main` 与 `examples` 属于演示可执行包，未计入覆盖率门槛）。
 
 CI（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）在三个操作系统上跑 `moon check --deny-warn`、`moon fmt` 后 `git diff` 干净、`moon test --target all`（debug 与 release），另有三个独立作业：构建并运行示例、覆盖率门槛、真实 shell 比对。
 
