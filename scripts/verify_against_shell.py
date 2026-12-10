@@ -136,17 +136,33 @@ def bash_roundtrip(quoted: str, shell_executable: str) -> bytes:
     return base64.b64decode(completed.stdout.decode("ascii"))
 
 
-def powershell_roundtrip(quoted: str, shell_executable: str) -> bytes | None:
-    """Let PowerShell expand ``quoted`` and return the resulting bytes.
+POWERSHELL_PROBE = """\
+# Argument-position oracle: the quoted form is pasted as the arguments of a
+# function, exactly where a real command line would put it. A value such as -n
+# must arrive as one string argument, not bind to a parameter.
+function __shellwords_probe {
+  param([Parameter(ValueFromRemainingArguments = $true)][string[]] $rest)
+  if ($null -eq $rest) { $rest = @() }
+  Write-Output ("COUNT=" + $rest.Count)
+  foreach ($item in $rest) {
+    if ($null -eq $item) { $item = "" }
+    Write-Output ([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($item)))
+  }
+}
+__shellwords_probe <QUOTED>
+"""
 
-    Returns ``None`` when PowerShell cannot parse the form as an expression,
-    which happens only for bare words that are not valid expressions.
+
+def powershell_roundtrip(quoted: str, shell_executable: str) -> list[str] | None:
+    """Return the argv PowerShell hands to a command for ``quoted``.
+
+    The quoted form is placed in *argument position* (not in an expression), so
+    parameter binding and array expansion behave like a real command line.
+    Returns ``None`` when PowerShell rejects the form outright.
     """
     script = _write_script(
         ".ps1",
-        "$ErrorActionPreference = 'Stop'\n"
-        "$value = " + quoted + "\n"
-        "[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($value))\n",
+        POWERSHELL_PROBE.replace("<QUOTED>", quoted),
         # Windows PowerShell 5.1 only reads UTF-8 script files when they start
         # with a byte order mark.
         encoding="utf-8-sig",
@@ -161,8 +177,16 @@ def powershell_roundtrip(quoted: str, shell_executable: str) -> bytes | None:
     finally:
         os.unlink(script)
     if completed.returncode != 0:
+        sys.stderr.write(completed.stderr.decode("utf-8", "replace"))
         return None
-    return base64.b64decode(completed.stdout.decode("ascii").strip())
+    lines = completed.stdout.decode("ascii").splitlines()
+    if not lines or not lines[0].startswith("COUNT="):
+        return None
+    count = int(lines[0].split("=", 1)[1])
+    values = [base64.b64decode(line).decode("utf-8") for line in lines[1:]]
+    if len(values) != count:
+        return None
+    return values
 
 
 def tool_version(command: list[str]) -> str:
@@ -203,6 +227,10 @@ def main() -> int:
 
     bash_version = tool_version([BASH, "--version"])
     pwsh_version = tool_version([PWSH, "-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()"])
+    if bash_version == "unavailable":
+        raise SystemExit(f"POSIX shell not found: {BASH} (set SHELLWORDS_BASH)")
+    if pwsh_version == "unavailable":
+        raise SystemExit(f"PowerShell not found: {PWSH} (set SHELLWORDS_PWSH)")
 
     rows = []
     failures = 0
@@ -213,8 +241,8 @@ def main() -> int:
             failures += 1
             print(f"POSIX MISMATCH {value!r}: {posix_actual!r}")
         powershell_actual = powershell_roundtrip(powershell_quoted[index], PWSH)
-        powershell_verified = powershell_actual == expected
-        if powershell_actual is not None and not powershell_verified:
+        powershell_verified = powershell_actual == [value]
+        if not powershell_verified:
             failures += 1
             print(f"POWERSHELL MISMATCH {value!r}: {powershell_actual!r}")
         rows.append(
@@ -240,7 +268,8 @@ def main() -> int:
         "// Every `posix` column below was produced by this library, expanded by a real",
         "// POSIX shell and compared byte for byte with the input value:",
         f"//   {bash_version}",
-        "// Every `powershell` column marked `checked: true` was expanded by:",
+        "// Every `powershell` column was pasted in argument position and read back",
+        "// from the receiving command's argv by:",
         f"//   {pwsh_version}",
         "// The `cmd` column follows the documented CreateProcess/MSVCRT argument",
         "// parsing rules and is covered by the golden tests instead.",
