@@ -1,0 +1,105 @@
+name: ci
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # The verification script uses whichever PowerShell is on PATH; on Linux and
+  # macOS that is `pwsh`, on Windows it defaults to Windows PowerShell 5.1.
+  SHELLWORDS_PWSH: pwsh
+
+jobs:
+  check:
+    name: check / fmt / test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MoonBit toolchain
+        uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
+
+      - name: moon version
+        run: moon version --all
+
+      - name: moon update
+        run: moon update
+
+      - name: moon check (warnings are errors)
+        run: moon check --deny-warn
+
+      - name: format diff
+        run: |
+          moon fmt
+          git diff --exit-code
+
+      - name: moon test
+        run: moon test --target all
+
+      - name: moon test --release
+        run: moon test --target all --release
+
+  example:
+    name: build and run the example
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MoonBit toolchain
+        uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
+
+      - name: moon build
+        run: moon build --target all
+
+      - name: command line tool smoke test
+        run: |
+          moon run cmd/main -- split "git commit -m 'hello world'"
+          moon run cmd/main -- quote --all "it's"
+          moon run cmd/main -- join --shell posix git commit -m "a b"
+
+      - name: run the documented example
+        run: |
+          moon run examples | tee example-output.txt
+          grep -F "roundtrip ok  : true" example-output.txt
+
+  coverage:
+    name: coverage gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MoonBit toolchain
+        uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
+
+      - name: moon test with instrumentation
+        run: moon test --enable-coverage
+
+      - name: library must stay fully covered
+        run: |
+          moon coverage analyze -p yg/shellwords | tee coverage.txt
+          grep -F "fully covered" coverage.txt
+
+  shell-verification:
+    name: verify quoting against real shells
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MoonBit toolchain
+        uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
+
+      - name: compare with bash and pwsh (no file writes)
+        run: python3 scripts/verify_against_shell.py --check
+
+      - name: generated table must still build
+        run: moon test --target wasm

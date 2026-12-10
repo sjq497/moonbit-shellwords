@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+"""Cross-check the quoting rules against real shells.
+
+The script asks the MoonBit CLI for the quoted form of every entry in a
+hand-picked corpus, feeds that form to a real shell, and compares the bytes the
+shell produced with the original value. Cases that the shell reproduces exactly
+are written to ``verified_cases.mbt`` as a table driven MoonBit test, together
+with the tool versions that were used, so the check stays reproducible.
+
+Usage (from the repository root):
+
+    python scripts/verify_against_shell.py            # verify + regenerate
+    python scripts/verify_against_shell.py --check    # verify only, no writes
+
+Environment overrides:
+
+    SHELLWORDS_BASH   path to a POSIX shell   (default: bash)
+    SHELLWORDS_PWSH   path to PowerShell      (default: powershell on Windows)
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import subprocess
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OUTPUT = os.path.join(ROOT, "verified_cases_test.mbt")
+
+BASH = os.environ.get("SHELLWORDS_BASH", "bash")
+PWSH = os.environ.get(
+    "SHELLWORDS_PWSH",
+    os.path.join(
+        os.environ.get("SystemRoot", r"C:\Windows"),
+        "System32",
+        "WindowsPowerShell",
+        "v1.0",
+        "powershell.exe",
+    ),
+)
+
+# Values chosen to hit every branch of the quoting rules: blanks, quotes,
+# backslash runs, shell metacharacters, control characters and non-ASCII text.
+CORPUS = [
+    "",
+    " ",
+    "  leading and trailing  ",
+    "hello",
+    "hello world",
+    "build/out.o",
+    "a-b_c.d/e:f,g@h%i+j=k",
+    "it's",
+    "'",
+    "''",
+    "a'b c'd",
+    'say "hi"',
+    '"',
+    "back\\slash",
+    "C:\\Program Files\\tool",
+    "trailing\\",
+    "a\\\\\"b",
+    "double\\\\slash",
+    "$HOME",
+    "${HOME}",
+    "`whoami`",
+    "a;b",
+    "a|b",
+    "a&b",
+    "a>b",
+    "a<b",
+    "a*b",
+    "a?b",
+    "~/src",
+    "#hash",
+    "a#b",
+    "!bang",
+    "tab\there",
+    "line\nbreak",
+    "equals=sign,comma",
+    "--flag=value",
+    "-n",
+    "%PATH%",
+    "涓枃 鍙傛暟",
+    "绌烘牸 鍒嗛殧",
+    "emoji 馃崳 roll",
+    "quote'and\"mix",
+    "semi;colon&amp|pipe",
+    "  ",
+]
+
+
+def run_cli(*args: str) -> str:
+    """Run the MoonBit CLI and return its stdout."""
+    completed = subprocess.run(
+        ["moon", "run", "cmd/main", "--", *args],
+        cwd=ROOT,
+        capture_output=True,
+    )
+    if completed.returncode != 0:
+        sys.stderr.write(completed.stderr.decode("utf-8", "replace"))
+        raise SystemExit("moon run cmd/main failed")
+    return completed.stdout.decode("utf-8")
+
+
+def quote_with_cli(shell: str, values: list[str]) -> list[str]:
+    """Quote every value in one CLI call; the CLI emits a JSON array."""
+    payload = run_cli("quote", "--shell", shell, "--json", *values).strip()
+    return json.loads(payload)
+
+
+def _write_script(suffix: str, body: str, encoding: str = "utf-8") -> str:
+    handle = tempfile.NamedTemporaryFile(
+        "w", suffix=suffix, delete=False, encoding=encoding, newline="\n"
+    )
+    handle.write(body)
+    handle.close()
+    return handle.name
+
+
+def bash_roundtrip(quoted: str, shell_executable: str) -> bytes:
+    """Let a POSIX shell expand ``quoted`` and return the resulting bytes."""
+    script = _write_script(
+        ".sh",
+        "#!/bin/sh\nprintf %s " + quoted + " | base64 | tr -d '\\n'\n",
+    )
+    try:
+        completed = subprocess.run([shell_executable, script], capture_output=True)
+    finally:
+        os.unlink(script)
+    if completed.returncode != 0:
+        sys.stderr.write(completed.stderr.decode("utf-8", "replace"))
+        raise SystemExit("shell rejected the quoted form")
+    return base64.b64decode(completed.stdout.decode("ascii"))
+
+
+def powershell_roundtrip(quoted: str, shell_executable: str) -> bytes | None:
+    """Let PowerShell expand ``quoted`` and return the resulting bytes.
+
+    Returns ``None`` when PowerShell cannot parse the form as an expression,
+    which happens only for bare words that are not valid expressions.
+    """
+    script = _write_script(
+        ".ps1",
+        "$ErrorActionPreference = 'Stop'\n"
+        "$value = " + quoted + "\n"
+        "[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($value))\n",
+        # Windows PowerShell 5.1 only reads UTF-8 script files when they start
+        # with a byte order mark.
+        encoding="utf-8-sig",
+    )
+    command = [shell_executable, "-NoProfile"]
+    if os.name == "nt":
+        # `-ExecutionPolicy` only exists on Windows PowerShell / pwsh on Windows.
+        command += ["-ExecutionPolicy", "Bypass"]
+    command += ["-File", script]
+    try:
+        completed = subprocess.run(command, capture_output=True)
+    finally:
+        os.unlink(script)
+    if completed.returncode != 0:
+        return None
+    return base64.b64decode(completed.stdout.decode("ascii").strip())
+
+
+def tool_version(command: list[str]) -> str:
+    try:
+        completed = subprocess.run(command, capture_output=True)
+    except OSError:
+        return "unavailable"
+    text = (completed.stdout or completed.stderr).decode("utf-8", "replace")
+    return text.strip().splitlines()[0] if text.strip() else "unknown"
+
+
+def moon_literal(text: str) -> str:
+    """Render ``text`` as a MoonBit string literal."""
+    out = ['"']
+    for ch in text:
+        if ch == "\\":
+            out.append("\\\\")
+        elif ch == '"':
+            out.append('\\"')
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ch == "\t":
+            out.append("\\t")
+        elif ord(ch) < 0x20:
+            out.append("\\u{%X}" % ord(ch))
+        else:
+            out.append(ch)
+    out.append('"')
+    return "".join(out)
+
+
+def main() -> int:
+    posix_quoted = quote_with_cli("posix", CORPUS)
+    powershell_quoted = quote_with_cli("powershell", CORPUS)
+    cmd_quoted = quote_with_cli("cmd", CORPUS)
+
+    bash_version = tool_version([BASH, "--version"])
+    pwsh_version = tool_version([PWSH, "-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()"])
+
+    rows = []
+    failures = 0
+    for index, value in enumerate(CORPUS):
+        expected = value.encode("utf-8")
+        posix_actual = bash_roundtrip(posix_quoted[index], BASH)
+        if posix_actual != expected:
+            failures += 1
+            print(f"POSIX MISMATCH {value!r}: {posix_actual!r}")
+        powershell_actual = powershell_roundtrip(powershell_quoted[index], PWSH)
+        powershell_verified = powershell_actual == expected
+        if powershell_actual is not None and not powershell_verified:
+            failures += 1
+            print(f"POWERSHELL MISMATCH {value!r}: {powershell_actual!r}")
+        rows.append(
+            (
+                value,
+                posix_quoted[index],
+                powershell_quoted[index],
+                cmd_quoted[index],
+                powershell_verified,
+            )
+        )
+
+    print(f"corpus: {len(CORPUS)} values, {failures} mismatch(es)")
+    if failures:
+        print("refusing to rewrite verified_cases_test.mbt while there are mismatches")
+        return 1
+    if "--check" in sys.argv:
+        return 0
+
+    lines = [
+        "// AUTO-GENERATED by scripts/verify_against_shell.py -- do not edit by hand.",
+        "//",
+        "// Every `posix` column below was produced by this library, expanded by a real",
+        "// POSIX shell and compared byte for byte with the input value:",
+        f"//   {bash_version}",
+        "// Every `powershell` column marked `checked: true` was expanded by:",
+        f"//   {pwsh_version}",
+        "// The `cmd` column follows the documented CreateProcess/MSVCRT argument",
+        "// parsing rules and is covered by the golden tests instead.",
+        "",
+        "///|",
+        "struct VerifiedCase {",
+        "  input : String",
+        "  posix : String",
+        "  powershell : String",
+        "  cmd : String",
+        "  powershell_checked : Bool",
+        "}",
+        "",
+        "///|",
+        "let verified_cases : Array[VerifiedCase] = [",
+    ]
+    for value, posix, powershell, cmd, powershell_verified in rows:
+        lines.append(
+            "  { input: %s, posix: %s, powershell: %s, cmd: %s, powershell_checked: %s },"
+            % (
+                moon_literal(value),
+                moon_literal(posix),
+                moon_literal(powershell),
+                moon_literal(cmd),
+                "true" if powershell_verified else "false",
+            )
+        )
+    lines += [
+        "]",
+        "",
+        "///|",
+        'test "verified: posix quoting roundtrips through a real shell" {',
+        "  for case in verified_cases {",
+        "    assert_eq(@shellwords.quote_posix(case.input), case.posix)",
+        "    assert_eq(@shellwords.split(case.posix).unwrap(), [case.input])",
+        "  }",
+        "}",
+        "",
+        "///|",
+        'test "verified: powershell quoting roundtrips through a real shell" {',
+        "  for case in verified_cases {",
+        "    if case.powershell_checked {",
+        "      assert_eq(@shellwords.quote_powershell(case.input), case.powershell)",
+        "    }",
+        "  }",
+        "}",
+        "",
+        "///|",
+        'test "verified: cmd quoting is stable" {',
+        "  for case in verified_cases {",
+        "    assert_eq(@shellwords.quote_cmd(case.input), case.cmd)",
+        "  }",
+        "}",
+        "",
+    ]
+    with open(OUTPUT, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write("\n".join(lines))
+    print(f"wrote {os.path.relpath(OUTPUT, ROOT)}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,92 @@
+// Behaviour tests for the quoting and escaping rules.
+
+///|
+test "quote_posix: safe words stay bare" {
+  assert_eq(@shellwords.quote_posix("hello"), "hello")
+  assert_eq(
+    @shellwords.quote_posix("a-b_c.d/e:f,g@h%i+j=k"),
+    "a-b_c.d/e:f,g@h%i+j=k",
+  )
+  assert_eq(@shellwords.quote_posix("build/out.o"), "build/out.o")
+}
+
+///|
+test "quote_posix: everything else is single quoted" {
+  assert_eq(@shellwords.quote_posix("hello world"), "'hello world'")
+  assert_eq(@shellwords.quote_posix(""), "''")
+  assert_eq(@shellwords.quote_posix("$HOME"), "'$HOME'")
+  assert_eq(@shellwords.quote_posix("a*b"), "'a*b'")
+  assert_eq(@shellwords.quote_posix("a;b"), "'a;b'")
+  assert_eq(@shellwords.quote_posix("a b\nc"), "'a b\nc'")
+}
+
+///|
+test "quote_posix: embedded single quotes" {
+  assert_eq(@shellwords.quote_posix("it's"), "'it'\\''s'")
+  assert_eq(@shellwords.quote_posix("'"), "''\\'''")
+  assert_eq(@shellwords.quote_posix("''"), "''\\'''\\'''")
+}
+
+///|
+test "quote_posix_always" {
+  assert_eq(@shellwords.quote_posix_always("hello"), "'hello'")
+  assert_eq(@shellwords.quote_posix_always("it's"), "'it'\\''s'")
+  assert_eq(@shellwords.quote_posix_always(""), "''")
+}
+
+///|
+test "quote_posix_mixed" {
+  assert_eq(@shellwords.quote_posix_mixed(""), "''")
+  assert_eq(@shellwords.quote_posix_mixed("hello"), "hello")
+  assert_eq(@shellwords.quote_posix_mixed("hello world"), "hello' 'world")
+  assert_eq(@shellwords.quote_posix_mixed("a b'c"), "a' 'b\\'c")
+  assert_eq(@shellwords.quote_posix_mixed("--x=a b"), "--x=a' 'b")
+}
+
+///|
+test "escape_posix_double_quoted" {
+  assert_eq(@shellwords.escape_posix_double_quoted("plain"), "plain")
+  assert_eq(@shellwords.escape_posix_double_quoted("a\"b"), "a\\\"b")
+  assert_eq(@shellwords.escape_posix_double_quoted("a$b"), "a\\$b")
+  assert_eq(@shellwords.escape_posix_double_quoted("a\\b"), "a\\\\b")
+  assert_eq(@shellwords.escape_posix_double_quoted("a`b"), "a\\`b")
+  assert_eq(@shellwords.escape_posix_double_quoted("it's"), "it's")
+}
+
+///|
+test "quote_cmd: no quoting needed" {
+  assert_eq(@shellwords.quote_cmd("hello"), "hello")
+  assert_eq(
+    @shellwords.quote_cmd("C:\\Windows\\System32"),
+    "C:\\Windows\\System32",
+  )
+  assert_eq(@shellwords.quote_cmd("x\ty"), "\"x\ty\"")
+}
+
+///|
+test "quote_cmd: quoting and backslash doubling" {
+  assert_eq(@shellwords.quote_cmd(""), "\"\"")
+  assert_eq(@shellwords.quote_cmd("hello world"), "\"hello world\"")
+  assert_eq(@shellwords.quote_cmd("a\"b"), "\"a\\\"b\"")
+  assert_eq(@shellwords.quote_cmd("\""), "\"\\\"\"")
+  // A trailing backslash would otherwise escape the closing quote.
+  assert_eq(@shellwords.quote_cmd("a b\\"), "\"a b\\\\\"")
+  assert_eq(
+    @shellwords.quote_cmd("C:\\Program Files\\"),
+    "\"C:\\Program Files\\\\\"",
+  )
+  // Backslashes not followed by a quote are left alone.
+  assert_eq(@shellwords.quote_cmd("a b\\c"), "\"a b\\c\"")
+  assert_eq(@shellwords.quote_cmd("a\\\\\"b"), "\"a\\\\\\\\\\\"b\"")
+}
+
+///|
+test "quote_powershell: bare and quoted" {
+  assert_eq(@shellwords.quote_powershell("hello"), "hello")
+  assert_eq(@shellwords.quote_powershell("C:\\temp\\x.txt"), "C:\\temp\\x.txt")
+  assert_eq(@shellwords.quote_powershell("hello world"), "'hello world'")
+  assert_eq(@shellwords.quote_powershell("it's"), "'it''s'")
+  assert_eq(@shellwords.quote_powershell("$env:PATH"), "'$env:PATH'")
+  assert_eq(@shellwords.quote_powershell("a;b"), "'a;b'")
+  assert_eq(@shellwords.quote_powershell(""), "''")
+}
