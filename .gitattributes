@@ -1,0 +1,14 @@
+# Keep the repository byte-identical across platforms: everything is text and
+# uses LF, so `moon fmt` diffs stay clean in CI.
+* text=auto eol=lf
+
+# Shell scripts and hooks must keep LF even on Windows checkouts.
+*.sh text eol=lf
+.githooks/* text eol=lf
+
+# Python helper script.
+*.py text eol=lf
+
+# Binary-ish assets (none today, kept for future use).
+*.png binary
+*.jpg binary

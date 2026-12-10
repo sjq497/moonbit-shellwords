@@ -1,0 +1,5 @@
+// The library package is dependency free; the test package only needs the
+// standard library property based testing helpers.
+import {
+  "moonbitlang/core/quickcheck",
+} for "test"
