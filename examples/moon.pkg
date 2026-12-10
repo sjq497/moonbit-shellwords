@@ -1,0 +1,5 @@
+import {
+  "yg/shellwords" @lib,
+}
+
+pkgtype(kind: "executable")

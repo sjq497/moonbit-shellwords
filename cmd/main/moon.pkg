@@ -1,0 +1,6 @@
+import {
+  "yg/shellwords" @lib,
+  "moonbitlang/core/env",
+}
+
+pkgtype(kind: "executable")

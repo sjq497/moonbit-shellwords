@@ -1,0 +1,71 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "yg/shellwords"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn all_shells() -> Array[Shell]
+
+pub fn escape_posix_double_quoted(String) -> String
+
+pub fn quote_cmd(String) -> String
+
+pub fn quote_posix(String) -> String
+
+pub fn quote_posix_always(String) -> String
+
+pub fn quote_posix_mixed(String) -> String
+
+pub fn quote_powershell(String) -> String
+
+pub fn split(String) -> Result[Array[String], SplitError]
+
+pub fn split_or_empty(String) -> Array[String]
+
+pub fn split_with(String, comments? : Bool) -> Result[Array[String], SplitError]
+
+// Errors
+
+// Types and methods
+pub(all) struct Command {
+  program : String
+  args : Array[String]
+}
+pub fn Command::arg(Self, String) -> Self
+pub fn Command::arg_count(Self) -> Int32
+pub fn Command::args(Self, Array[String]) -> Self
+pub fn Command::argv(Self) -> Array[String]
+pub fn Command::new(String) -> Self
+pub fn Command::render(Self, Shell) -> String
+pub fn Command::render_redirect(Self, Shell, String) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Shell {
+  Posix
+  Cmd
+  PowerShell
+}
+pub fn Shell::join(Self, Array[String]) -> String
+pub fn Shell::name(Self) -> String
+pub fn Shell::parse(String) -> Self?
+pub fn Shell::quote(Self, String) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) struct SplitError {
+  kind : SplitErrorKind
+  position : Int32
+}
+pub fn SplitError::describe(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum SplitErrorKind {
+  UnterminatedSingleQuote
+  UnterminatedDoubleQuote
+  TrailingEscape
+}
+
+// Type aliases
+
+// Traits
