@@ -81,6 +81,25 @@ test "quote_cmd: quoting and backslash doubling" {
 }
 
 ///|
+test "quote_cmd: shell metacharacters are quoted" {
+  assert_eq(@shellwords.quote_cmd("a&b"), "\"a&b\"")
+  assert_eq(@shellwords.quote_cmd("a|b"), "\"a|b\"")
+  assert_eq(@shellwords.quote_cmd("a>b"), "\"a>b\"")
+  assert_eq(@shellwords.quote_cmd("a<b"), "\"a<b\"")
+  assert_eq(@shellwords.quote_cmd("a^b"), "\"a^b\"")
+  assert_eq(@shellwords.quote_cmd("a(b)"), "\"a(b)\"")
+  // `cmd.exe` expands `%VAR%` even inside double quotes, so quoting would not
+  // help; this is the documented boundary, not a bug.
+  assert_eq(@shellwords.quote_cmd("%PATH%"), "%PATH%")
+  // Ordinary paths and non-metacharacters stay bare.
+  assert_eq(
+    @shellwords.quote_cmd("C:\\Windows\\System32"),
+    "C:\\Windows\\System32",
+  )
+  assert_eq(@shellwords.quote_cmd("a*b"), "a*b")
+}
+
+///|
 test "quote_powershell: bare and quoted" {
   assert_eq(@shellwords.quote_powershell("hello"), "hello")
   assert_eq(@shellwords.quote_powershell("C:\\temp\\x.txt"), "C:\\temp\\x.txt")
