@@ -18,9 +18,13 @@ test "cli: -- ends option parsing" {
 }
 
 ///|
-test "cli: a lone dash is data" {
+test "cli: a lone dash is data and ends option parsing" {
   let parsed = parse_flags(["-", "--", "-"]).unwrap()
-  assert_eq(parsed.positional, ["-", "-"])
+  // After the first positional, `--` is ordinary data as well.
+  assert_eq(parsed.positional, ["-", "--", "-"])
+  let leading = parse_flags(["--", "-c"]).unwrap()
+  assert_eq(leading.positional, ["-c"])
+  assert_eq(leading.flags.comments, false)
 }
 
 ///|
@@ -41,6 +45,14 @@ test "cli: options before positionals" {
   assert_eq(parsed.flags.shell, Some(@lib.Shell::Cmd))
   assert_eq(parsed.flags.comments, true)
   assert_eq(parsed.positional, ["a b"])
+}
+
+///|
+test "cli: options stop at the first positional" {
+  let parsed = parse_flags(["rm", "-rf", "my dir"]).unwrap()
+  assert_eq(parsed.positional, ["rm", "-rf", "my dir"])
+  assert_eq(parsed.flags.comments, false)
+  assert_eq(parsed.flags.json, false)
 }
 
 ///|

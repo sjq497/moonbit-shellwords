@@ -219,8 +219,10 @@ fn looks_like_option(token : String) -> Bool {
 ///|
 /// Parse the tokens after the subcommand.
 ///
-/// `--` ends option parsing, so a following `-c` or `--json` stays data; an
-/// unknown option is an error instead of being silently treated as an argument.
+/// Options are only recognised before the first positional argument; after that
+/// every token is data, like `getopt`. `--` ends option parsing explicitly, so a
+/// value that starts with `-` can still be passed first, and an unknown option
+/// is an error instead of being silently treated as an argument.
 fn parse_flags(rest : Array[String]) -> Result[Parsed, String] {
   let mut shell : @lib.Shell? = None
   let mut comments = false
@@ -260,6 +262,9 @@ fn parse_flags(rest : Array[String]) -> Result[Parsed, String] {
         "unknown option: \{token} (put data that starts with `-` after `--`)",
       )
     } else {
+      // Options end at the first positional, like getopt: everything after it
+      // is data, so `join rm -rf "my dir"` works without `--`.
+      only_positional = true
       positional.push(token)
       i = i + 1
     }
