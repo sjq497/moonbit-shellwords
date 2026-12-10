@@ -59,6 +59,23 @@ test "command: args appends a whole vector" {
 }
 
 ///|
+test "command: derived builders leave the base untouched" {
+  let base = @shellwords.Command::new("git").arg("a")
+  let left = base.arg("left")
+  let right = base.arg("right")
+  assert_eq(base.argv(), ["git", "a"])
+  assert_eq(left.argv(), ["git", "a", "left"])
+  assert_eq(right.argv(), ["git", "a", "right"])
+  assert_eq(base.arg_count(), 1)
+  // `args` copies as well, and does not alias the input array either.
+  let source = ["x", "y"]
+  let extended = base.args(source)
+  source.push("z")
+  assert_eq(base.argv(), ["git", "a"])
+  assert_eq(extended.argv(), ["git", "a", "x", "y"])
+}
+
+///|
 test "command: render_redirect quotes the target" {
   let cmd = @shellwords.Command::new("moon").arg("test")
   assert_eq(

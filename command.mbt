@@ -30,19 +30,31 @@ pub fn Command::new(program : String) -> Command {
 }
 
 ///|
-/// Append one argument. Returns `self` so calls can be chained.
+/// Append one argument and return the extended command.
+///
+/// The receiver is left untouched: `Command` stores its argv in an `Array`, so
+/// pushing in place would make every command derived from the same base see
+/// the new argument.
 pub fn Command::arg(self : Command, value : String) -> Command {
-  self.args.push(value)
-  self
+  let args : Array[String] = []
+  for existing in self.args {
+    args.push(existing)
+  }
+  args.push(value)
+  { program: self.program, args, }
 }
 
 ///|
-/// Append several arguments.
+/// Append several arguments and return the extended command.
 pub fn Command::args(self : Command, values : Array[String]) -> Command {
-  for value in values {
-    self.args.push(value)
+  let args : Array[String] = []
+  for existing in self.args {
+    args.push(existing)
   }
-  self
+  for value in values {
+    args.push(value)
+  }
+  { program: self.program, args, }
 }
 
 ///|
