@@ -103,3 +103,15 @@ jobs:
 
       - name: generated table must still build
         run: moon test --target wasm
+
+  cmd-verification:
+    name: verify cmd quoting through a real cmd.exe
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install MoonBit toolchain
+        uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
+
+      - name: compare with a real argv parser
+        run: python scripts/verify_cmd_argv.py

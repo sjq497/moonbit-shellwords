@@ -184,18 +184,22 @@ shellwords: unknown option: --nope (put data that starts with `-` after `--`)
 
 ## 验证方式
 
-除了常规单测，仓库里有两层"对抗性"验证，都可以复现：
+除了常规单测，仓库里有三层"对抗性"验证，都可以复现：
 
-1. **与真实 shell 对比**：`scripts/verify_against_shell.py` 取 44 个刁钻输入（空串、纯空格、单/双引号、反斜杠串、`$`、反引号、分号、管道、`\n`、`\t`、CJK、emoji……），让本库生成引用形式，交给真实 shell 展开，再逐字节比对，并把通过的结果写成 `verified_cases_test.mbt` 表格测试。生成文件的头部记录了验证时的 shell 版本。
-2. **属性测试**：用 `moonbitlang/core/quickcheck` 随机生成任意字符串与 argv，验证
+1. **与真实 shell 对比**：`scripts/verify_against_shell.py` 取 44 个刁钻输入（空串、纯空格、单/双引号、反斜杠串、`$`、反引号、分号、管道、`\n`、`\t`、CJK、emoji……），让本库生成引用形式，交给真实 shell 展开，再逐字节比对，并把通过的结果写成 `verified_cases_test.mbt` 表格测试。生成文件的头部记录了验证时的 shell 版本；`--check` 会把生成结果与仓库里的表格逐字符比对，表格过期即失败。POSIX 侧用 `printf %s` 展开，PowerShell 侧把引用结果贴在**参数位置**（`ValueFromRemainingArguments`）读回 argv。
+2. **cmd.exe 独立 oracle**：`scripts/verify_cmd_argv.py`（Windows）把 `quote_cmd` 的结果交给真实 `cmd.exe /c`，由 Python 打印实际收到的 argv 再逐字节比对；前缀用 `subprocess.list2cmdline` 这个独立实现引用，避免自证。`%VAR%` 展开与 CR/LF 截断是 cmd.exe 的固有边界，脚本以白名单显式记录，其余任何偏差都算失败。
+3. **属性测试**：用 `moonbitlang/core/quickcheck` 随机生成任意字符串与 argv，验证
    `split(join(argv)) == argv`、`split(quote(x)) == [x]`、以及"切分→再拼接→再切分"的稳定性。
 
 ```bash
 # 重新跑真实 shell 比对并刷新 verified_cases_test.mbt
 python3 scripts/verify_against_shell.py
 
-# 只校验、不写文件（CI 用）
+# 只校验、不写文件（CI 用），表格过期会失败
 python3 scripts/verify_against_shell.py --check
+
+# Windows：用真实 cmd.exe 校验 quote_cmd（CI 的 windows 作业）
+python scripts/verify_cmd_argv.py
 ```
 
 ## 测试与覆盖率
