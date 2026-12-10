@@ -86,7 +86,7 @@ jobs:
 
       - name: library must stay fully covered
         run: |
-          moon coverage analyze -p yg/shellwords | tee coverage.txt
+          moon coverage analyze -p sjq497/shellwords | tee coverage.txt
           grep -F "fully covered" coverage.txt
 
   shell-verification:

@@ -1,6 +1,6 @@
 // Module manifest for the `shellwords` MoonBit package.
 // See https://docs.moonbitlang.com/en/latest/toolchain/moon/module.html
-name = "yg/shellwords"
+name = "sjq497/shellwords"
 
 version = "0.1.0"
 

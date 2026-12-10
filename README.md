@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/sjq497/moonbit-shellwords/actions/workflows/ci.yml/badge.svg)](https://github.com/sjq497/moonbit-shellwords/actions/workflows/ci.yml)
 [![license](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](#许可证)
-[![mooncakes](https://img.shields.io/badge/mooncakes.io-yg%2Fshellwords-2ea44f)](https://mooncakes.io/docs/yg/shellwords)
+[![mooncakes](https://img.shields.io/badge/mooncakes.io-sjq497%2Fshellwords-2ea44f)](https://mooncakes.io/docs/sjq497/shellwords)
 
 `shellwords` 是一个零依赖的纯 MoonBit 库，只解决一个反复出现、但很容易写错的工程问题：
 
@@ -44,18 +44,18 @@ println(cmd.render(@shellwords.Shell::Cmd))   // cp -r "src dir" "dst dir"
 ## 安装
 
 ```bash
-moon add yg/shellwords
+moon add sjq497/shellwords
 ```
 
 或在 `moon.mod` 中声明：
 
 ```moonbit
 import {
-  "yg/shellwords@0.1.0",
+  "sjq497/shellwords@0.1.0",
 }
 ```
 
-然后在代码中 `@shellwords.split(...)`。发布到 mooncakes.io 的包名为 `yg/shellwords`。
+然后在代码中 `@shellwords.split(...)`。发布到 mooncakes.io 的包名为 `sjq497/shellwords`。
 
 ## 快速开始
 
@@ -185,11 +185,11 @@ python3 scripts/verify_against_shell.py --check
 moon check --deny-warn          # 静态检查（告警即失败）
 moon test --target all          # wasm / wasm-gc / js / native 四个后端
 moon test --enable-coverage     # 覆盖率插桩
-moon coverage analyze -p yg/shellwords
+moon coverage analyze -p sjq497/shellwords
 # => All source files are fully covered
 ```
 
-当前：**43 个测试全部通过**，核心包 `yg/shellwords` **行覆盖 100%**（`cmd/main` 与 `examples` 属于演示可执行包，未计入覆盖率门槛）。
+当前：**43 个测试全部通过**，核心包 `sjq497/shellwords` **行覆盖 100%**（`cmd/main` 与 `examples` 属于演示可执行包，未计入覆盖率门槛）。
 
 CI（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）在三个操作系统上跑 `moon check --deny-warn`、`moon fmt` 后 `git diff` 干净、`moon test --target all`（debug 与 release），另有三个独立作业：构建并运行示例、覆盖率门槛、真实 shell 比对。
 
