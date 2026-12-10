@@ -38,7 +38,7 @@ println(cmd.render(@shellwords.Shell::Cmd))   // cp -r "src dir" "dst dir"
 - **切分（splitting）**：完整实现 POSIX XCU 2.2 的词识别规则——单引号、双引号、反斜杠转义、`\`+换行续行、可选 `#` 注释、空参数（`''`）保留；出错时给出**字符位置**与原因。
 - **引用（quoting）**：POSIX、cmd.exe、PowerShell 三套规则，外加 `quote_posix_mixed`（尽量少加引号的"可读版"）与 `escape_posix_double_quoted`（嵌在 `"..."` 里的转义）。
 - **命令构造器**：`Command` 保存原始 argv，渲染时才转义，因此同一条命令可以一次渲染成三种 shell 的写法。
-- **质量**：41 个测试（含 QuickCheck 属性测试）、核心包 100% 行覆盖、并与真实的 **bash 5.2** 和 **Windows PowerShell 5.1** 逐字节对比验证（见[验证方式](#验证方式)）。
+- **质量**：55 个测试（含 QuickCheck 属性测试与 CLI 解析测试）、核心包 100% 行覆盖、并与真实的 **bash** 和 **Windows PowerShell 5.1** 逐字节对比验证，cmd.exe 另有独立 argv oracle（见[验证方式](#验证方式)）。
 - **零依赖**：库本身只依赖 MoonBit 标准库，测试包额外使用 `moonbitlang/core/quickcheck`。
 
 ## 安装
@@ -168,7 +168,7 @@ shellwords: unknown option: --nope (put data that starts with `-` after `--`)
 - 拆词：空白分隔；`'...'` 内容全字面；`"..."` 内只识别 `\` 对 `$`、`` ` ``、`"`、`\`、换行的转义；引号外的 `\x` 表示 `x` 字面；`\`+换行是续行（直接删除）；`#` 仅当位于词首才是注释（`split` 默认关闭注释）。
 - 换行：`\n` 与 `\r\n` 都算行尾（CRLF 兼容 Windows 文本），`\`+`\n`、`\`+`\r\n` 都是续行；**孤立 CR 是普通字符**（与 POSIX 一致，不会被当成空白）。
 - 引用：安全字符集 `[A-Za-z0-9@%+=:,./_-]` 之外一律单引号包裹，内部的 `'` 写成 `'\''`。
-- 已验证：本库的输出由 GNU bash 5.2 展开后与原字符串逐字节相同。
+- 已验证：本库的输出由真实 GNU bash 展开后与原字符串逐字节相同（具体版本记录在 `verified_cases_test.mbt` 表头）。
 
 **Windows cmd.exe**（`CreateProcess` + MSVCRT 参数解析）
 
@@ -212,7 +212,7 @@ moon coverage analyze -p sjq497/shellwords
 # => All source files are fully covered
 ```
 
-当前：**43 个测试全部通过**，核心包 `sjq497/shellwords` **行覆盖 100%**（`cmd/main` 与 `examples` 属于演示可执行包，未计入覆盖率门槛）。
+当前：**55 个测试全部通过**，核心包 `sjq497/shellwords` **行覆盖 100%**（`cmd/main` 与 `examples` 属于演示可执行包，未计入覆盖率门槛）。
 
 CI（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）在三个操作系统上跑 `moon check --deny-warn`、`moon fmt` 后 `git diff` 干净、`moon test --target all`（debug 与 release），另有三个独立作业：构建并运行示例、覆盖率门槛、真实 shell 比对。
 
