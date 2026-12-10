@@ -148,6 +148,12 @@ shellwords: unterminated single quote at character 2
 $ moon run cmd/main -- quote -- -n        # `--` 之后一律按数据
 -n
 
+$ moon run cmd/main -- quote --all --json "a b"
+{"posix": ["'a b'"], "cmd": ["\"a b\""], "powershell": ["'a b'"]}
+
+$ moon run cmd/main -- join --json a "b c"
+"a 'b c'"
+
 $ moon run cmd/main -- split --nope a b
 shellwords: unknown option: --nope (put data that starts with `-` after `--`)
 # 退出码 1
