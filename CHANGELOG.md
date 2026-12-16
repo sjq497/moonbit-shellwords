@@ -4,6 +4,74 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-17
+
+### Added
+
+- `render.mbt`: one internal rendering pipeline shared by `Shell::join` and
+  `Command::render`, covering command-position rules, redirection, batch mode,
+  PowerShell native argv and raw `CreateProcess` lines.
+- `Shell::join_args` for argument-only joining; `Shell::join` is now a complete
+  argv-to-command-line renderer (program first) and `Shell::try_join` is its
+  checked counterpart.
+- `Command::try_render(shell, redirect?, native?, batch?)` and
+  `RenderError::{NulInProgram, NulInArgument, NulInPath}` for checked rendering
+  that rejects U+0000 before producing an unexecutable command line.
+- `Command::render_cmd_batch` and `quote_cmd_batch`: batch-file percent
+  doubling for `%1`, `%*`, `%0`, `%VAR%` and `%%` (use
+  `setlocal DisableDelayedExpansion` for literal `!`).
+- `Command::render_powershell_native`: version-aware PowerShell native
+  executable rendering for Windows PowerShell 5.1 and PowerShell 7+
+  (single-quoted PS7 branch, stop-parsing + doubled-quote MSVCRT PS5.1/Legacy
+  branch; handles pipes, embedded quotes and backslashes).
+- `Command::render_create_process` and `render_create_process_args` for exact
+  raw MSVCRT Windows command lines, usable with `Start-Process -ArgumentList`
+  or `ProcessStartInfo.Arguments` when PowerShell native limits apply.
+- `split` now rejects U+0000 with `SplitErrorKind::NulByte`.
+- `scripts/verify_posix_shells.py` (bash/dash/zsh/ksh/mksh/Git Bash matrix)
+  and `scripts/verify_render_argv.py` (real program-position, redirect, batch
+  and PowerShell native-vs-language oracles).
+
+### Fixed
+
+- zsh `EQUALS` expansion: `quote_posix` and `quote_posix_mixed` now quote a
+  leading `=`, so `=cmd` stays literal in zsh.
+- zsh reserved program names (`repeat`, `foreach`, `end`, `nocorrect`) are
+  quoted in the POSIX program position, along with existing POSIX/bash/ksh
+  reserved words and assignment-shaped words.
+- `cmd.exe` program position: a leading `@` is now quoted so `@foo` executes
+  `@foo` instead of `foo`.
+- Batch files no longer silently drop or rewrite single `%` forms; `%` is
+  doubled by the batch renderer.
+- PowerShell native arguments: empty strings, embedded quotes, trailing
+  backslashes, pipes, metacharacters and Unicode round-trip on PS5.1 and
+  pwsh 7.7.1 (documented platform limits remain for `%VAR%` on PS5.1, a literal
+  `--%` argument on pwsh 7, and CR/LF on PS5.1).
+- `Command` fields are private; `program()` and a copied `argv()` replace
+  direct field access, restoring the immutable-builder contract.
+- CLI errors go to stderr; subcommand flags are validated and `render` supports
+  `--native`, `--batch`, and `--redirect`.
+- `.githooks/pre-commit` and CI check `moon info` interface drift; CI is also
+  triggered by `v*` tags and runs zsh/ksh/mksh, cmd batch and PowerShell
+  native tests.
+
+### Changed
+
+- **Breaking:** `Shell::join(argv)` now renders the first element as a program
+  word and adds the PowerShell call operator; use `Shell::join_args(args)` for
+  the old argument-only concatenation. CLI `join` follows the new semantics.
+- **Breaking:** `Command { program, args }` fields are private; migrate to
+  `Command::new/arg/args`, `program()`, `argv()`, and `arg_count()`.
+- `split` now returns `NulByte` for NUL input (previously accepted); callers
+  matching `SplitErrorKind` exhaustively need the new arm.
+- PowerShell native invocation remains separate from the language-level
+  `Command::render(PowerShell)`; use `render_powershell_native` for native
+  executables and the raw CreateProcess helpers for the documented platform
+  edge cases.
+- Documentation now records batch `%*`/`%1` forwarding as a second-parse
+  boundary, Windows `*`/`?` PowerShell redirect as fail-closed runtime errors,
+  and the CRLF split extension difference from strict POSIX shells.
+
 ## [0.1.2] - 2026-12-17
 
 ### Security

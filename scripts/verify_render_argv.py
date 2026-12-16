@@ -1,0 +1,432 @@
+#!/usr/bin/env python3
+"""Verify Command rendering (program position, redirects, PowerShell native).
+
+Unlike ``verify_against_shell.py`` (which checks the single-value quote
+primitives), this script executes the output of the CLI ``render`` subcommand
+in real shells and checks the argv / files they produce:
+
+* POSIX shells: bash, dash, zsh, ksh/mksh, Git Bash/MSYS shells
+* Windows ``cmd.exe`` (direct, batch percent/`!`, and redirection) and
+  PowerShell 5.1 / PowerShell 7+ when available
+* program-position reserved names (``if``, zsh ``repeat``, ``A=1``, cmd ``@foo``)
+* wildcard-like PowerShell redirect paths (``a[b].txt`` must stay literal)
+* ``Command::render_powershell_native`` on both Windows PowerShell 5.1 and
+  PowerShell 7+ (arguments containing ``%``, newline, NUL or exactly ``--%``
+  are documented platform limitations and are skipped here)
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from verify_against_shell import CORPUS, run_cli  # noqa: E402
+from verify_posix_shells import candidate_shells, shell_environment  # noqa: E402
+
+
+def render_with_cli(
+    shell: str,
+    values: list[str],
+    *,
+    native: bool = False,
+    batch: bool = False,
+    redirect: str | None = None,
+) -> str:
+    args = ["render", "--shell", shell]
+    if native:
+        args.append("--native")
+    if batch:
+        args.append("--batch")
+    if redirect is not None:
+        args.extend(["--redirect", redirect])
+    args.extend(["--", *values])
+    return run_cli(*args).rstrip("\r\n")
+
+
+def safe_values() -> list[str]:
+    return [
+        value
+        for value in CORPUS
+        if "%" not in value
+        and value != "--%"
+        and "\n" not in value
+        and "\r" not in value
+        and "\x00" not in value
+    ]
+
+
+def powershell_executables() -> list[tuple[str, str]]:
+    result: list[tuple[str, str]] = []
+    if os.name == "nt":
+        ps5 = os.path.join(
+            os.environ.get("SystemRoot", r"C:\Windows"),
+            "System32",
+            "WindowsPowerShell",
+            "v1.0",
+            "powershell.exe",
+        )
+        if os.path.exists(ps5):
+            result.append(("Windows PowerShell 5.1", ps5))
+    pwsh = shutil.which("pwsh")
+    if pwsh:
+        result.append(("pwsh 7+", pwsh))
+    return result
+
+
+def write_temp(suffix: str, content: str, encoding: str = "utf-8") -> str:
+    handle = tempfile.NamedTemporaryFile(
+        "w", suffix=suffix, delete=False, encoding=encoding, newline="\n"
+    )
+    try:
+        handle.write(content)
+    finally:
+        handle.close()
+    return handle.name
+
+
+def run_ps(ps_exe: str, script_body: str, env: dict[str, str]) -> subprocess.CompletedProcess:
+    path = write_temp(".ps1", script_body, encoding="utf-8-sig")
+    command = [ps_exe, "-NoProfile"]
+    if os.name == "nt":
+        command.extend(["-ExecutionPolicy", "Bypass"])
+    command.extend(["-File", path])
+    try:
+        return subprocess.run(command, capture_output=True, env=env, timeout=120)
+    finally:
+        os.unlink(path)
+
+
+def run_posix(shell: str, body: str, env: dict[str, str], cwd: str) -> subprocess.CompletedProcess:
+    path = write_temp(".sh", "#!/bin/sh\n" + body + "\n")
+    try:
+        return subprocess.run(
+            [shell, path], capture_output=True, env=env, cwd=cwd, timeout=120
+        )
+    finally:
+        os.unlink(path)
+
+
+def run_cmd(line: str, cwd: str, env: dict[str, str]) -> subprocess.CompletedProcess:
+    path = write_temp(".bat", "@echo off\r\n" + line + "\r\n")
+    try:
+        return subprocess.run(
+            ["cmd.exe", "/d", "/c", path],
+            capture_output=True,
+            cwd=cwd,
+            env=env,
+            timeout=120,
+        )
+    finally:
+        os.unlink(path)
+
+
+def write_dump(directory: str) -> str:
+    path = os.path.join(directory, "dump.py")
+    with open(path, "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(
+            "import json, sys\n"
+            "print(json.dumps(sys.argv[1:]))\n"
+        )
+    return path
+
+
+def ps_quote(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def read_text_auto(path: str) -> str:
+    with open(path, "rb") as handle:
+        data = handle.read()
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16")
+    if data.startswith(b"\xef\xbb\xbf"):
+        return data.decode("utf-8-sig")
+    return data.decode("utf-8")
+
+
+def main() -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="backslashreplace")
+        except (AttributeError, ValueError):
+            pass
+
+    work = tempfile.mkdtemp(prefix="shellwords-render-")
+    dump = write_dump(work)
+    values = safe_values()
+    posix_shells = candidate_shells()
+    powershells = powershell_executables()
+    # POSIX shells on Windows cannot execute a raw `C:\...\python.exe` string;
+    # resolve `python` through PATH as a real POSIX user would.
+    posix_program = sys.executable if os.name != "nt" else "python"
+    failures = 0
+
+    def fail(label: str, detail: str) -> None:
+        nonlocal failures
+        failures += 1
+        print(f"FAIL [{label}] {detail}")
+
+    def check_json_stdout(label: str, completed: subprocess.CompletedProcess, expected: list[str]) -> None:
+        try:
+            actual = json.loads(completed.stdout.decode("utf-8").strip())
+        except (ValueError, UnicodeDecodeError) as error:
+            fail(label, f"invalid JSON (rc={completed.returncode}): {error}; stderr={completed.stderr[:200]!r}")
+            return
+        if completed.returncode != 0 or actual != expected:
+            fail(label, f"expected={expected!r} actual={actual!r} rc={completed.returncode}")
+        else:
+            print(f"OK   [{label}]")
+
+    try:
+        # 1. Command::render(Posix) across every available POSIX shell.
+        if posix_shells:
+            command = [posix_program, dump, *values]
+            rendered = render_with_cli("posix", command)
+            for shell in posix_shells:
+                env = shell_environment(shell, posix_shells)
+                completed = run_posix(shell, rendered, env, work)
+                check_json_stdout(f"render posix via {shell}", completed, values)
+        else:
+            print("SKIP [render posix] no POSIX shells found")
+
+        # 2. Command::render(Cmd) via a batch file.
+        if os.name == "nt":
+            command = [sys.executable, dump, *values]
+            rendered = render_with_cli("cmd", command)
+            completed = run_cmd(rendered, work, os.environ.copy())
+            check_json_stdout("render cmd via cmd.exe", completed, values)
+
+            # 2b. Batch-file renderer: percent signs and `!` with delayed
+            #     expansion disabled must survive as literal data.
+            batch_values = [
+                "a%b",
+                "%1",
+                "%*",
+                "%0",
+                "%%",
+                "%1a",
+                "a!b",
+                "!PATH!",
+                "%PATH%",
+                'a"%1"b',
+                "a b%",
+                "x&y%",
+                "中文%1",
+            ]
+            rendered = render_with_cli(
+                "cmd", [sys.executable, dump, *batch_values], batch=True
+            )
+            batch_script = (
+                "@echo off\r\n"
+                "setlocal DisableDelayedExpansion\r\n"
+                + rendered
+                + "\r\n"
+            )
+            batch_path = write_temp(".bat", batch_script)
+            try:
+                completed = subprocess.run(
+                    ["cmd.exe", "/d", "/c", batch_path],
+                    capture_output=True,
+                    cwd=work,
+                    env=os.environ.copy(),
+                    timeout=120,
+                )
+            finally:
+                os.unlink(batch_path)
+            check_json_stdout("render cmd batch via cmd.exe", completed, batch_values)
+        else:
+            print("SKIP [render cmd] Windows only")
+
+        # 3. Command::render(PowerShell) language-level quoting via a function
+        #    probe, so Windows PowerShell 5.1 native marshaling is not involved.
+        ps_probe = (
+            "function __shellwords_render_probe {\n"
+            "  param([Parameter(ValueFromRemainingArguments = $true)][object[]] $rest)\n"
+            "  if ($null -eq $rest) { $rest = @() }\n"
+            "  Write-Output ('COUNT=' + $rest.Count)\n"
+            "  foreach ($item in $rest) {\n"
+            "    if ($null -eq $item) { $item = '' }\n"
+            "    if (-not ($item -is [string])) { Write-Output ('TYPE=' + $item.GetType().FullName); exit 3 }\n"
+            "    Write-Output ([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($item)))\n"
+            "  }\n"
+            "}\n"
+        )
+        ps_language_line = render_with_cli("powershell", ["__shellwords_render_probe", *values])
+        for label, ps_exe in powershells:
+            completed = run_ps(ps_exe, ps_probe + ps_language_line + "\n", os.environ.copy())
+            lines = completed.stdout.decode("ascii", "replace").splitlines()
+            if not lines or not lines[0].startswith("COUNT="):
+                fail(f"render powershell language via {label}", f"rc={completed.returncode} stdout={completed.stdout[:200]!r} stderr={completed.stderr[:200]!r}")
+                continue
+            count = int(lines[0].split("=", 1)[1])
+            actual: list[str] = []
+            ok = True
+            for line in lines[1:]:
+                if line.startswith("TYPE="):
+                    fail(f"render powershell language via {label}", f"non-string bound: {line}")
+                    ok = False
+                    break
+                actual.append(base64.b64decode(line).decode("utf-8"))
+            if ok:
+                if len(actual) != count or actual != values:
+                    fail(f"render powershell language via {label}", f"count={count} actual={actual!r}")
+                else:
+                    print(f"OK   [render powershell language via {label}]")
+
+        # 4. Command::render_powershell_native on PS5.1 and pwsh 7+.
+        native_line = render_with_cli("powershell", [sys.executable, dump, *values], native=True)
+        for label, ps_exe in powershells:
+            completed = run_ps(ps_exe, native_line + "\n", os.environ.copy())
+            check_json_stdout(f"render powershell native via {label}", completed, values)
+
+        # 5. Program-position tests with fake programs in an isolated directory.
+        fake_bin = os.path.join(work, "fakebin")
+        os.makedirs(fake_bin, exist_ok=True)
+        if posix_shells:
+            for name, marker in [("if", "PROGRAM_IF"), ("repeat", "PROGRAM_REPEAT"), ("A=1", "PROGRAM_EQ")]:
+                path = os.path.join(fake_bin, name)
+                with open(path, "w", encoding="utf-8", newline="\n") as handle:
+                    handle.write(f'#!/bin/sh\nprintf "{marker}:%s" "$1"\n')
+                os.chmod(path, 0o755)
+            for program in ["if", "A=1", "repeat"]:
+                if program == "repeat" and not any("zsh" in s.lower() for s in posix_shells):
+                    continue
+                rendered = render_with_cli("posix", [program, "ARG"])
+                for shell in posix_shells:
+                    if program == "repeat" and "zsh" not in os.path.basename(shell).lower():
+                        continue
+                    env = shell_environment(shell, posix_shells)
+                    env["PATH"] = fake_bin + os.pathsep + env.get("PATH", "")
+                    completed = run_posix(shell, rendered, env, work)
+                    expected = f"PROGRAM_EQ:ARG" if program == "A=1" else (
+                        "PROGRAM_REPEAT:ARG" if program == "repeat" else "PROGRAM_IF:ARG"
+                    )
+                    if completed.returncode != 0 or completed.stdout.decode("utf-8", "replace") != expected:
+                        fail(f"program position {program} via {os.path.basename(shell)}", f"rendered={rendered!r} stdout={completed.stdout!r} stderr={completed.stderr[:200]!r}")
+                    else:
+                        print(f"OK   [program position {program} via {os.path.basename(shell)}]")
+        if os.name == "nt":
+            for name, marker, program in [("if.cmd", "PROGRAM_CMD_IF", "if"), ("@foo.cmd", "PROGRAM_ATFOO", "@foo")]:
+                with open(os.path.join(fake_bin, name), "w", encoding="ascii", newline="\r\n") as handle:
+                    handle.write(f"@echo {marker} %1\r\n")
+            for program in ["if", "@foo"]:
+                rendered = render_with_cli("cmd", [program, "ARG"])
+                completed = run_cmd("cd /d " + subprocess.list2cmdline([fake_bin]) + "\r\n" + rendered, work, os.environ.copy())
+                expected = "PROGRAM_CMD_IF ARG" if program == "if" else "PROGRAM_ATFOO ARG"
+                if completed.returncode != 0 or completed.stdout.decode("utf-8", "replace").strip() != expected:
+                    fail(f"program position {program} via cmd.exe", f"rendered={rendered!r} stdout={completed.stdout!r} stderr={completed.stderr[:200]!r}")
+                else:
+                    print(f"OK   [program position {program} via cmd.exe]")
+            for label, ps_exe in powershells:
+                for program in ["if", "@foo"]:
+                    rendered = render_with_cli("powershell", [program, "ARG"])
+                    body = f"$env:PATH = {ps_quote(fake_bin)} + [IO.Path]::PathSeparator + $env:PATH\n{rendered}\n"
+                    completed = run_ps(ps_exe, body, os.environ.copy())
+                    expected = "PROGRAM_CMD_IF ARG" if program == "if" else "PROGRAM_ATFOO ARG"
+                    if completed.returncode != 0 or completed.stdout.decode("utf-8", "replace").strip() != expected:
+                        fail(f"program position {program} via {label}", f"rendered={rendered!r} stdout={completed.stdout!r} stderr={completed.stderr[:200]!r}")
+                    else:
+                        print(f"OK   [program position {program} via {label}]")
+
+        # 6. Redirect paths: special characters for POSIX/cmd; wildcard-like
+        #    literal filename for PowerShell.
+        special_path = os.path.join(work, "redirect & ; file.txt")
+        if posix_shells:
+            rendered = render_with_cli(
+                "posix", [posix_program, dump, "HELLO"], redirect=special_path
+            )
+            for shell in posix_shells:
+                env = shell_environment(shell, posix_shells)
+                try:
+                    os.unlink(special_path)
+                except OSError:
+                    pass
+                completed = run_posix(shell, rendered, env, work)
+                try:
+                    data = json.loads(read_text_auto(special_path))
+                except (OSError, ValueError):
+                    data = None
+                if completed.returncode != 0 or completed.stdout.strip() or data != ["HELLO"]:
+                    fail(f"redirect posix via {os.path.basename(shell)}", f"rendered={rendered!r} data={data!r} stdout={completed.stdout!r} stderr={completed.stderr[:200]!r}")
+                else:
+                    print(f"OK   [redirect posix via {os.path.basename(shell)}]")
+        if os.name == "nt":
+            rendered = render_with_cli(
+                "cmd", [sys.executable, dump, "HELLO"], redirect=special_path
+            )
+            try:
+                os.unlink(special_path)
+            except OSError:
+                pass
+            completed = run_cmd(rendered, work, os.environ.copy())
+            try:
+                data = json.loads(read_text_auto(special_path))
+            except (OSError, ValueError):
+                data = None
+            if completed.returncode != 0 or completed.stdout.strip() or data != ["HELLO"]:
+                fail("redirect cmd via cmd.exe", f"rendered={rendered!r} data={data!r} stdout={completed.stdout!r} stderr={completed.stderr[:200]!r}")
+            else:
+                print("OK   [redirect cmd via cmd.exe]")
+        if powershells:
+            wildcard_path = os.path.join(work, "a[b].txt")
+            literal_lookalike = os.path.join(work, "ab.txt")
+            with open(literal_lookalike, "w", encoding="utf-8") as handle:
+                handle.write("OLD")
+            rendered = render_with_cli(
+                "powershell", [sys.executable, dump, "HELLO"], redirect=wildcard_path
+            )
+            for label, ps_exe in powershells:
+                for path in (wildcard_path, literal_lookalike):
+                    try:
+                        os.unlink(path)
+                    except OSError:
+                        pass
+                with open(literal_lookalike, "w", encoding="utf-8") as handle:
+                    handle.write("OLD")
+                completed = run_ps(ps_exe, rendered + "\n", os.environ.copy())
+                try:
+                    data = json.loads(read_text_auto(wildcard_path))
+                except (OSError, ValueError):
+                    data = None
+                try:
+                    untouched = read_text_auto(literal_lookalike) == "OLD"
+                except OSError:
+                    untouched = False
+                if completed.returncode != 0 or completed.stdout.strip() or data != ["HELLO"] or not untouched:
+                    fail(f"redirect powershell via {label}", f"rendered={rendered!r} data={data!r} untouched={untouched} stdout={completed.stdout!r} stderr={completed.stderr[:200]!r}")
+                else:
+                    print(f"OK   [redirect powershell via {label}]")
+            # Native renderer redirect smoke uses a normal path.
+            native_redirect = os.path.join(work, "native out.txt")
+            rendered = render_with_cli(
+                "powershell", [sys.executable, dump, "HELLO"], native=True, redirect=native_redirect
+            )
+            for label, ps_exe in powershells:
+                try:
+                    os.unlink(native_redirect)
+                except OSError:
+                    pass
+                completed = run_ps(ps_exe, rendered + "\n", os.environ.copy())
+                try:
+                    data = json.loads(read_text_auto(native_redirect))
+                except (OSError, ValueError):
+                    data = None
+                if completed.returncode != 0 or completed.stdout.strip() or data != ["HELLO"]:
+                    fail(f"redirect powershell native via {label}", f"rendered={rendered!r} data={data!r} stdout={completed.stdout!r} stderr={completed.stderr[:200]!r}")
+                else:
+                    print(f"OK   [redirect powershell native via {label}]")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+    print(f"render verification: {failures} failure(s)")
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

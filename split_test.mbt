@@ -138,6 +138,18 @@ test "split: CRLF line endings and lone CR" {
 }
 
 ///|
+test "split: NUL bytes are rejected" {
+  let plain = @shellwords.split("a\u{0}b").unwrap_err()
+  assert_eq(plain.kind, @shellwords.NulByte)
+  assert_eq(plain.position, 1)
+  assert_eq(plain.describe(), "NUL byte at character 1")
+  let quoted = @shellwords.split("'a\u{0}b'").unwrap_err()
+  assert_eq(quoted.kind, @shellwords.NulByte)
+  assert_eq(quoted.position, 2)
+  assert_eq(@shellwords.split_or_empty("a\u{0}b"), [])
+}
+
+///|
 test "split: error descriptions" {
   assert_eq(
     @shellwords.split("ab'cd").unwrap_err().describe(),

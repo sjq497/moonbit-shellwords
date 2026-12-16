@@ -3,18 +3,26 @@
 // Usage:
 //   shellwords split   [-c|--comments] [--json] [--] <command-line>
 //   shellwords quote   [-s|--shell <posix|cmd|powershell>] [-a|--all] [--json] [--] <value>...
-//   shellwords join    [-s|--shell <posix|cmd|powershell>] [-a|--all] [--json] [--] <arg>...
+//   shellwords join    [-s|--shell <posix|cmd|powershell>] [-a|--all] [--json] [--] <program> [arg]...
+//   shellwords render  [-s|--shell <posix|cmd|powershell>] [--native|--batch] [--redirect <path>] [--] <program> [arg]...
 //   shellwords help
 
 ///|
 let usage : String =
-  #|shellwords - quote, escape and split shell command lines
+  #|shellwords - quote, escape, split and render shell command lines
   #|
   #|Usage:
   #|  shellwords split [-c|--comments] [--json] [--] <command-line>
   #|  shellwords quote [-s|--shell <posix|cmd|powershell>] [-a|--all] [--json] [--] <value>...
-  #|  shellwords join  [-s|--shell <posix|cmd|powershell>] [-a|--all] [--json] [--] <arg>...
+  #|  shellwords join  [-s|--shell <posix|cmd|powershell>] [-a|--all] [--json] [--] <program> [arg]...
+  #|  shellwords render [-s|--shell <posix|cmd|powershell>] [--native|--batch] [--redirect <path>] [--] <program> [arg]...
   #|  shellwords help
+  #|
+  #|`join` treats the first positional as the program and applies command-position
+  #|quoting. `render` prints one command line; `--native` selects the
+  #|Windows PowerShell 5.1/7+ native-executable renderer (requires
+  #|`--shell powershell`), `--batch` selects .bat/.cmd percent escaping
+  #|(requires `--shell cmd`), and `--redirect` appends output redirection.
   #|
   #|Each subcommand accepts only the options listed above; options must precede
   #|the first positional argument, and `--all` cannot be combined with `--shell`.
@@ -26,6 +34,7 @@ let usage : String =
   #|  shellwords split "git commit -m 'hello world'"
   #|  shellwords quote --shell posix "hello world"
   #|  shellwords join --shell cmd git commit -m "hello world"
+  #|  shellwords render --shell powershell --native -- python -c "print(1)"
   #|  shellwords quote -- -n
   #|
 
@@ -86,9 +95,9 @@ fn json_object(entries : Array[(String, String)]) -> String {
 
 ///|
 fn fail(message : String) -> Unit {
-  println("shellwords: \{message}")
-  println("")
-  println(usage)
+  eprintln("shellwords: \{message}")
+  eprintln("")
+  eprintln(usage)
   @env.exit(1)
 }
 
@@ -109,7 +118,7 @@ fn show_split(line : String, comments : Bool, json : Bool) -> Unit {
         }
       }
     Err(error) => {
-      println("shellwords: \{error.describe()}")
+      eprintln("shellwords: \{error.describe()}")
       @env.exit(2)
     }
   }
@@ -197,12 +206,50 @@ fn join_values(
 }
 
 ///|
+/// `render` prints one rendered command line for the selected shell. `native`
+/// selects the PowerShell native-executable renderer, `batch` selects batch
+/// percent escaping for cmd.exe, and `redirect` appends an output redirection.
+fn render_values(
+  values : Array[String],
+  shell : @lib.Shell?,
+  native : Bool,
+  batch : Bool,
+  redirect : String?,
+) -> Unit {
+  let chosen = match shell {
+    Some(value) => value
+    None => @lib.Shell::Posix
+  }
+  let command = @lib.Command::new(values[0]).args(values[1:].to_owned())
+  let line = if batch {
+    match redirect {
+      Some(path) => command.render_cmd_batch(redirect=path)
+      None => command.render_cmd_batch()
+    }
+  } else if native {
+    match redirect {
+      Some(path) => command.render_powershell_native(redirect=path)
+      None => command.render_powershell_native()
+    }
+  } else {
+    match redirect {
+      Some(path) => command.render_redirect(chosen, path)
+      None => command.render(chosen)
+    }
+  }
+  println(line)
+}
+
+///|
 /// Parsed command line options.
 struct Flags {
   shell : @lib.Shell?
   comments : Bool
   json : Bool
   all : Bool
+  native : Bool
+  batch : Bool
+  redirect : String?
 }
 
 ///|
@@ -231,6 +278,9 @@ fn parse_flags(rest : Array[String]) -> Result[Parsed, String] {
   let mut comments = false
   let mut json = false
   let mut show_all = false
+  let mut native = false
+  let mut batch = false
+  let mut redirect : String? = None
   let positional : Array[String] = []
   let mut only_positional = false
   let mut i = 0
@@ -260,6 +310,18 @@ fn parse_flags(rest : Array[String]) -> Result[Parsed, String] {
     } else if token == "--all" || token == "-a" {
       show_all = true
       i = i + 1
+    } else if token == "--native" {
+      native = true
+      i = i + 1
+    } else if token == "--batch" {
+      batch = true
+      i = i + 1
+    } else if token == "--redirect" || token == "-r" {
+      if i + 1 >= rest.length() {
+        return Err("--redirect needs a path")
+      }
+      redirect = Some(rest[i + 1])
+      i = i + 2
     } else if looks_like_option(token) {
       return Err(
         "unknown option: \{token} (put data that starts with `-` after `--`)",
@@ -272,7 +334,10 @@ fn parse_flags(rest : Array[String]) -> Result[Parsed, String] {
       i = i + 1
     }
   }
-  Ok({ flags: { shell, comments, json, all: show_all, }, positional, })
+  Ok({
+    flags: { shell, comments, json, all: show_all, native, batch, redirect, },
+    positional,
+  })
 }
 
 ///|
@@ -287,6 +352,16 @@ fn validate_flags(command : String, flags : Flags) -> Result[Unit, String] {
       if flags.all {
         return Err("--all is not valid for split")
       }
+      if flags.native {
+        return Err("--native is only valid for render")
+      }
+      if flags.batch {
+        return Err("--batch is only valid for render")
+      }
+      match flags.redirect {
+        Some(_) => return Err("--redirect is only valid for render")
+        None => ()
+      }
     }
     "quote" | "join" => {
       if flags.comments {
@@ -296,6 +371,48 @@ fn validate_flags(command : String, flags : Flags) -> Result[Unit, String] {
         match flags.shell {
           Some(_) => return Err("--all and --shell cannot be combined")
           None => ()
+        }
+      }
+      if flags.native {
+        return Err("--native is only valid for render")
+      }
+      if flags.batch {
+        return Err("--batch is only valid for render")
+      }
+      match flags.redirect {
+        Some(_) => return Err("--redirect is only valid for render")
+        None => ()
+      }
+    }
+    "render" => {
+      if flags.comments {
+        return Err("--comments is only valid for split")
+      }
+      if flags.all {
+        return Err("--all is not valid for render")
+      }
+      if flags.json {
+        return Err("--json is not valid for render")
+      }
+      if flags.native && flags.batch {
+        return Err("--batch and --native cannot be combined")
+      }
+      if flags.native {
+        let chosen_is_powershell = match flags.shell {
+          Some(value) => value == @lib.Shell::PowerShell
+          None => false
+        }
+        if !chosen_is_powershell {
+          return Err("--native requires --shell powershell")
+        }
+      }
+      if flags.batch {
+        let chosen_is_cmd = match flags.shell {
+          Some(value) => value == @lib.Shell::Cmd
+          None => false
+        }
+        if !chosen_is_cmd {
+          return Err("--batch requires --shell cmd")
         }
       }
     }
@@ -338,6 +455,18 @@ fn dispatch(
         return fail("join needs at least one argument")
       }
       join_values(positional, flags.shell, flags.all, flags.json)
+    }
+    "render" => {
+      if positional.length() == 0 {
+        return fail("render needs a program")
+      }
+      render_values(
+        positional,
+        flags.shell,
+        flags.native,
+        flags.batch,
+        flags.redirect,
+      )
     }
     _ => fail("unknown subcommand: " + command)
   }

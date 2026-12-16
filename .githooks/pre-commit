@@ -7,8 +7,9 @@
 set -e
 
 moon fmt
+moon info
 if ! git diff --quiet -- .; then
-  echo "moon fmt changed files; stage the formatted result and retry" >&2
+  echo "moon fmt/moon info changed files; stage the formatted result and retry" >&2
   exit 1
 fi
 moon check --deny-warn

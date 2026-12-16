@@ -8,6 +8,9 @@ test "quote_posix: safe words stay bare" {
     "a-b_c.d/e:f,g@h%i+j=k",
   )
   assert_eq(@shellwords.quote_posix("build/out.o"), "build/out.o")
+  // Leading `=` is quoted for zsh's EQUALS expansion; mid-word `=` stays bare.
+  assert_eq(@shellwords.quote_posix("=ls"), "'=ls'")
+  assert_eq(@shellwords.quote_posix("a=b"), "a=b")
 }
 
 ///|
@@ -41,6 +44,8 @@ test "quote_posix_mixed" {
   assert_eq(@shellwords.quote_posix_mixed("hello world"), "hello' 'world")
   assert_eq(@shellwords.quote_posix_mixed("a b'c"), "a' 'b\\'c")
   assert_eq(@shellwords.quote_posix_mixed("--x=a b"), "--x=a' 'b")
+  assert_eq(@shellwords.quote_posix_mixed("=ls"), "'=ls'")
+  assert_eq(@shellwords.quote_posix_mixed("=a b"), "'=a b'")
 }
 
 ///|
@@ -114,6 +119,19 @@ test "quote_cmd: embedded quotes add a cmd-aware caret layer" {
 }
 
 ///|
+test "quote_cmd_batch: percent signs are doubled for batch files" {
+  assert_eq(@shellwords.quote_cmd_batch("a%b"), "a%%b")
+  assert_eq(@shellwords.quote_cmd_batch("%1"), "%%1")
+  assert_eq(@shellwords.quote_cmd_batch("%*"), "%%*")
+  assert_eq(@shellwords.quote_cmd_batch("%0"), "%%0")
+  assert_eq(@shellwords.quote_cmd_batch("%%"), "%%%%")
+  assert_eq(@shellwords.quote_cmd_batch("a b%"), "\"a b%%\"")
+  assert_eq(@shellwords.quote_cmd_batch("A&B%1"), "\"A&B%%1\"")
+  // Delayed expansion must be disabled by the batch file for literal `!`.
+  assert_eq(@shellwords.quote_cmd_batch("!x"), "!x")
+}
+
+///|
 test "quote_create_process: raw CreateProcess argv quoting" {
   assert_eq(@shellwords.quote_create_process("hello"), "hello")
   assert_eq(@shellwords.quote_create_process("a&b"), "a&b")
@@ -137,6 +155,10 @@ test "quote_powershell: leading dash and dot are quoted" {
   assert_eq(@shellwords.quote_powershell(".."), "'..'")
   assert_eq(
     @shellwords.Shell::PowerShell.join(["Write-Output", "-n"]),
+    "& 'Write-Output' '-n'",
+  )
+  assert_eq(
+    @shellwords.Shell::PowerShell.join_args(["Write-Output", "-n"]),
     "Write-Output '-n'",
   )
   // A dash that is not leading stays bare.

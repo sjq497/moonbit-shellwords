@@ -5,10 +5,11 @@ The script asks the MoonBit CLI for the quoted form of every entry in a
 hand-picked corpus, feeds that form to a real shell, and compares the bytes the
 shell produced with the original value. On the PowerShell side the quoted form
 is bound to a PowerShell function parameter (language-level quoting); native
-executable argument marshaling is covered only by the documented Windows
-PowerShell 5.1 limitation in README.md. Cases that reproduce exactly are
-written to ``verified_cases_test.mbt`` as a table driven MoonBit test, together
-with the tool versions that were used, so the check stays reproducible.
+executable argument marshaling is covered separately by
+``scripts/verify_render_argv.py`` on Windows PowerShell 5.1 and pwsh 7+.
+Cases that reproduce exactly are written to ``verified_cases_test.mbt`` as a
+table driven MoonBit test, together with the tool versions that were used, so
+the check stays reproducible.
 
 This file must stay UTF-8: the corpus contains CJK text and an emoji, and
 re-encoding it through a GBK console silently mangles those entries.
@@ -26,6 +27,7 @@ Environment overrides:
 
 from __future__ import annotations
 
+import argparse
 import base64
 import json
 import os
@@ -139,6 +141,10 @@ CORPUS = [
     # PowerShell also treats smart single quotes as string delimiters.
     "a\u2019b",
     "a\u2019 ; Write-Output INJECTED; #",
+    # zsh's EQUALS option expands a bare leading `=cmd`; quoting must stop it.
+    "=ls",
+    "=foo:bar",
+    "=./tool",
 ]
 
 
@@ -157,7 +163,7 @@ def run_cli(*args: str) -> str:
 
 def quote_with_cli(shell: str, values: list[str]) -> list[str]:
     """Quote every value in one CLI call; the CLI emits a JSON array."""
-    payload = run_cli("quote", "--shell", shell, "--json", *values).strip()
+    payload = run_cli("quote", "--shell", shell, "--json", "--", *values).strip()
     return json.loads(payload)
 
 
@@ -293,7 +299,16 @@ def moon_literal(text: str) -> str:
     return "".join(out)
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Verify quoting against real POSIX and PowerShell shells."
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="verify only; fail if verified_cases_test.mbt is stale without writing it",
+    )
+    args = parser.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(errors="backslashreplace")
@@ -339,7 +354,7 @@ def main() -> int:
         return 1
 
     text = render_table(rows, bash_version, pwsh_version)
-    if "--check" in sys.argv:
+    if args.check:
         return check_table(text)
     with open(OUTPUT, "w", encoding="utf-8", newline="\n") as handle:
         handle.write(text)
@@ -423,9 +438,9 @@ def check_table(text: str) -> int:
     """Compare freshly rendered text with the checked-in table.
 
     The leading comment block records the shell versions of the machine that
-    generated the table, so only the body is compared: CI runs a different bash
-    and pwsh than a developer box, and those differences must not count as
-    drift.
+    generated the table, so only the MoonBit body (from the first ``///|``
+    marker onward) is compared: CI runs a different bash and pwsh than a
+    developer box, and those version lines must not count as drift.
     """
     try:
         with open(OUTPUT, encoding="utf-8", newline="") as handle:

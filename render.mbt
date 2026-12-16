@@ -1,0 +1,462 @@
+// Command rendering: program-position rules, argument joining, redirects and
+// the Windows/PowerShell native argument-marshaling boundary.
+
+///|
+/// Why a command could not be rendered for an operating-system argv.
+#derive(Eq, Debug)
+pub(all) enum RenderError {
+  /// The program name contains U+0000.
+  NulInProgram
+  /// Argument `index` (zero-based, excluding the program) contains U+0000.
+  NulInArgument(Int32)
+  /// The redirection target contains U+0000.
+  NulInPath
+}
+
+///|
+/// Human readable description of a rendering failure.
+pub fn RenderError::describe(self : RenderError) -> String {
+  match self {
+    NulInProgram => "NUL in program name"
+    NulInArgument(index) => "NUL in argument \{index}"
+    NulInPath => "NUL in redirect path"
+  }
+}
+
+///|
+fn contains_nul(value : String) -> Bool {
+  for c in value {
+    if c.to_int() == 0 {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn check_program_and_args(
+  program : String,
+  args : Array[String],
+) -> Result[Unit, RenderError] {
+  if contains_nul(program) {
+    return Err(NulInProgram)
+  }
+  let mut i = 0
+  while i < args.length() {
+    if contains_nul(args[i]) {
+      return Err(NulInArgument(i))
+    }
+    i = i + 1
+  }
+  Ok(())
+}
+
+///|
+/// Check an argv vector where element zero is the program and the remaining
+/// elements are arguments.
+fn check_argv(args : Array[String]) -> Result[Unit, RenderError] {
+  if args.length() == 0 {
+    return Ok(())
+  }
+  if contains_nul(args[0]) {
+    return Err(NulInProgram)
+  }
+  let mut i = 1
+  while i < args.length() {
+    if contains_nul(args[i]) {
+      return Err(NulInArgument(i - 1))
+    }
+    i = i + 1
+  }
+  Ok(())
+}
+
+///|
+/// POSIX shell reserved words that change the meaning of the first word of a
+/// command if left unquoted. The union covers sh/dash, bash, zsh and ksh/mksh
+/// keywords supported by this library; shell builtins and aliases are a
+/// separate, documented boundary.
+fn is_posix_reserved_word(program : String) -> Bool {
+  match program {
+    "case"
+    | "do"
+    | "done"
+    | "elif"
+    | "else"
+    | "esac"
+    | "fi"
+    | "for"
+    | "if"
+    | "in"
+    | "then"
+    | "until"
+    | "while"
+    | "time"
+    | "function"
+    | "select"
+    | "coproc"
+    | "repeat"
+    | "foreach"
+    | "end"
+    | "nocorrect" => true
+    _ => false
+  }
+}
+
+///|
+/// Whether `program` needs the command-position quoting treatment in a POSIX
+/// shell: reserved words and assignment-shaped words (`NAME=value`) are not
+/// ordinary command names when unquoted.
+fn is_posix_command_word(program : String) -> Bool {
+  if is_posix_reserved_word(program) {
+    return true
+  }
+  for c in program {
+    if c == '=' {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// `cmd.exe` syntax words that swallow the rest of the line or fail to parse
+/// when used as a bare command name. A leading `@` is cmd's command-echo
+/// suppression prefix and must also be quoted in the program position.
+fn is_cmd_reserved_word(program : String) -> Bool {
+  let chars = program.to_array()
+  if chars.length() > 0 && chars[0] == '@' {
+    return true
+  }
+  match program.to_lower() {
+    "if" | "for" | "rem" => true
+    _ => false
+  }
+}
+
+///|
+/// Quote the program word for its command position. Argument quoting alone is
+/// not enough: POSIX reserved/assignment words, cmd syntax words, and
+/// PowerShell keywords/numeric expressions have special meaning in the first
+/// position of a command.
+fn render_program(shell : Shell, program : String) -> String {
+  match shell {
+    Posix =>
+      if is_posix_command_word(program) {
+        quote_posix_always(program)
+      } else {
+        quote_posix(program)
+      }
+    Cmd =>
+      if is_cmd_reserved_word(program) {
+        quote_windows_always(program)
+      } else {
+        quote_cmd(program)
+      }
+    PowerShell => quote_powershell_always(program)
+  }
+}
+
+///|
+/// Whether a PowerShell redirection target contains provider wildcard
+/// characters and therefore must go through `Out-File -LiteralPath`.
+fn has_powershell_wildcard(value : String) -> Bool {
+  for c in value {
+    if c == '*' || c == '?' || c == '[' || c == ']' {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Render a program plus its arguments for `shell`.
+fn render_command_parts(
+  shell : Shell,
+  program : String,
+  args : Array[String],
+) -> String {
+  let parts : Array[String] = [render_program(shell, program)]
+  for arg in args {
+    parts.push(shell.quote(arg))
+  }
+  let line = parts.join(" ")
+  match shell {
+    PowerShell => "& \{line}"
+    _ => line
+  }
+}
+
+///|
+/// Render an argv vector for `shell`; an empty argv renders as an empty string.
+fn render_argv(shell : Shell, args : Array[String]) -> String {
+  if args.length() == 0 {
+    return ""
+  }
+  let rest : Array[String] = []
+  let mut i = 1
+  while i < args.length() {
+    rest.push(args[i])
+    i = i + 1
+  }
+  render_command_parts(shell, args[0], rest)
+}
+
+///|
+/// Append an output redirection for `path`.
+///
+/// PowerShell resolves `>` targets as provider wildcard patterns even when the
+/// path is quoted, so paths containing `*`, `?`, `[` or `]` use
+/// `Out-File -LiteralPath` instead.
+fn append_output_redirect(
+  command : String,
+  shell : Shell,
+  path : String,
+) -> String {
+  let quoted_path = shell.quote(path)
+  match shell {
+    PowerShell =>
+      if has_powershell_wildcard(path) {
+        "\{command} | Out-File -LiteralPath \{quoted_path}"
+      } else {
+        "\{command} > \{quoted_path}"
+      }
+    _ => "\{command} > \{quoted_path}"
+  }
+}
+
+///|
+/// Encode one argument for the Windows PowerShell 5.1 / Legacy stop-parsing
+/// branch.
+///
+/// Every argument is wrapped in double quotes and literal quotes are encoded
+/// as two adjacent quotes (which the CRT and CommandLineToArgvW both accept),
+/// with backslash runs doubled before a quote or the closing quote. This keeps
+/// every `|` inside PowerShell's naive quote state and leaves an even number
+/// of quote characters per argument, so earlier quoted arguments cannot make
+/// a later `|` look like a pipeline.
+fn quote_powershell_legacy_arg(value : String) -> String {
+  let buf = StringBuilder()
+  buf.write_char('"')
+  let mut backslashes = 0
+  for c in value {
+    if c == '\\' {
+      backslashes = backslashes + 1
+      buf.write_char(c)
+    } else if c == '"' {
+      for i = 0; i < backslashes; i = i + 1 {
+        buf.write_char('\\')
+      }
+      backslashes = 0
+      buf.write_string("\"\"")
+    } else {
+      backslashes = 0
+      buf.write_char(c)
+    }
+  }
+  for i = 0; i < backslashes; i = i + 1 {
+    buf.write_char('\\')
+  }
+  buf.write_char('"')
+  buf.to_string()
+}
+
+///|
+/// Render a native-executable invocation for PowerShell, compensating for
+/// the two native argument-marshaling layers.
+///
+/// Windows PowerShell 5.1 / PowerShell 7 `Legacy` drops empty arguments and
+/// mishandles quotes, so that branch uses stop-parsing mode with CRT-encoded
+/// arguments. PowerShell 7 `Windows`/`Standard` uses single-quoted literals.
+///
+/// Platform limitations that no single command line can remove: `%VAR%`
+/// expands in the 5.1 stop-parsing branch; a literal argument equal to `--%`
+/// is consumed by PowerShell's native command processor in PowerShell 7; and
+/// newline/CR arguments hit PowerShell's line parser. For exact raw Windows
+/// command lines use `render_create_process` with a raw process API such as
+/// `Start-Process -ArgumentList` or `ProcessStartInfo.Arguments`.
+fn render_powershell_native_command(
+  program : String,
+  args : Array[String],
+) -> String {
+  let program_literal = quote_powershell_always(program)
+  if args.length() == 0 {
+    return "& \{program_literal}"
+  }
+  let ps7_args : Array[String] = []
+  let raw_args : Array[String] = []
+  for arg in args {
+    ps7_args.push(quote_powershell(arg))
+    raw_args.push(quote_powershell_legacy_arg(arg))
+  }
+  let ps7_joined = ps7_args.join(" ")
+  let raw_joined = raw_args.join(" ")
+  let ps7_cmd = "& " + program_literal + " " + ps7_joined
+  let raw_cmd = "& " + program_literal + " --% " + raw_joined
+  let buf = StringBuilder()
+  buf.write_string(
+    "& { if ($PSVersionTable.PSVersion.Major -ge 7 -and $PSNativeCommandArgumentPassing -ne 'Legacy') { ",
+  )
+  buf.write_string(ps7_cmd)
+  buf.write_string(" } else { Invoke-Expression '")
+  buf.write_string(escape_powershell_single_quoted(raw_cmd))
+  buf.write_string("' } }")
+  buf.to_string()
+}
+
+///|
+/// Render the command line for the given shell.
+///
+/// The program is quoted for command position, and PowerShell always uses the
+/// call operator with a single-quoted program literal so keywords, numeric
+/// literals and expressions can never be mistaken for the program name.
+///
+/// For native `.exe` invocations with PowerShell 5.1/7+ argument-marshaling
+/// compensation, use `render_powershell_native` (see its documented platform
+/// limits). To reject NUL inputs before rendering, use `try_render`.
+pub fn Command::render(self : Command, shell : Shell) -> String {
+  render_command_parts(shell, self.program, self.args)
+}
+
+///|
+/// Render the command and append an output redirection for `path`, quoted for
+/// `shell`. Useful when generating shell snippets.
+pub fn Command::render_redirect(
+  self : Command,
+  shell : Shell,
+  path : String,
+) -> String {
+  append_output_redirect(self.render(shell), shell, path)
+}
+
+///|
+/// Render the argument fragment for a raw Windows `CreateProcess` command
+/// line using MSVCRT quoting rules (arguments only, no program).
+///
+/// Useful with APIs that take the executable separately and a raw argument
+/// string, such as `Start-Process -ArgumentList` or
+/// `ProcessStartInfo.Arguments`.
+pub fn Command::render_create_process_args(self : Command) -> String {
+  let parts : Array[String] = []
+  for arg in self.args {
+    parts.push(quote_create_process(arg))
+  }
+  parts.join(" ")
+}
+
+///|
+/// Render the complete command line for a raw Windows `CreateProcess` call,
+/// using MSVCRT quoting rules for the program and every argument.
+///
+/// This bypasses both cmd.exe and PowerShell syntax; it is the exact-argv
+/// fallback when PowerShell's native command processor refuses a value (for
+/// example a literal `--%` argument).
+pub fn Command::render_create_process(self : Command) -> String {
+  let program = quote_create_process(self.program)
+  let args = self.render_create_process_args()
+  if args == "" {
+    program
+  } else {
+    program + " " + args
+  }
+}
+
+///|
+/// Render a command line for a Windows `.bat`/`.cmd` batch file, optionally
+/// redirecting output to `redirect`.
+///
+/// Every `%` in the program, arguments and redirect path is doubled so batch
+/// percent expansion yields the original value. Use
+/// `setlocal DisableDelayedExpansion` in the batch file if any value contains
+/// `!`.
+pub fn Command::render_cmd_batch(self : Command, redirect? : String) -> String {
+  let parts : Array[String] = [
+    double_percent_signs(render_program(Cmd, self.program)),
+  ]
+  for arg in self.args {
+    parts.push(quote_cmd_batch(arg))
+  }
+  let command = parts.join(" ")
+  match redirect {
+    Some(path) => command + " > " + quote_cmd_batch(path)
+    None => command
+  }
+}
+
+///|
+/// Render one PowerShell native-executable invocation, optionally redirecting
+/// output to `redirect`.
+///
+/// Use this for native `.exe` programs when exact argv must survive both
+/// Windows PowerShell 5.1 and PowerShell 7+. For cmdlets, functions and
+/// scripts use `render(Shell::PowerShell)` instead.
+pub fn Command::render_powershell_native(
+  self : Command,
+  redirect? : String,
+) -> String {
+  let command = render_powershell_native_command(self.program, self.args)
+  match redirect {
+    Some(path) => append_output_redirect(command, PowerShell, path)
+    None => command
+  }
+}
+
+///|
+/// Checked rendering API: reject U+0000 before producing a command line that
+/// no operating system could execute.
+///
+/// `native` is only meaningful for `Shell::PowerShell`; when true it selects
+/// the cross-version native-executable renderer. `batch` is only meaningful
+/// for `Shell::Cmd`; when true it selects batch-file percent escaping.
+/// `redirect` appends an output redirection using the same literal-path rules
+/// as `render_redirect`.
+pub fn Command::try_render(
+  self : Command,
+  shell : Shell,
+  redirect? : String,
+  native? : Bool,
+  batch? : Bool,
+) -> Result[String, RenderError] {
+  match check_program_and_args(self.program, self.args) {
+    Err(error) => return Err(error)
+    Ok(_) => ()
+  }
+  let redirect_path = match redirect {
+    Some(path) => {
+      if contains_nul(path) {
+        return Err(NulInPath)
+      }
+      Some(path)
+    }
+    None => None
+  }
+  let use_native = match native {
+    Some(value) => value
+    None => false
+  }
+  let use_batch = match batch {
+    Some(value) => value
+    None => false
+  }
+  let redirect_value = match redirect_path {
+    Some(path) => Some(path)
+    None => None
+  }
+  let result = if use_batch && shell == Cmd {
+    match redirect_value {
+      Some(path) => self.render_cmd_batch(redirect=path)
+      None => self.render_cmd_batch()
+    }
+  } else {
+    let command = if use_native && shell == PowerShell {
+      render_powershell_native_command(self.program, self.args)
+    } else {
+      render_command_parts(shell, self.program, self.args)
+    }
+    match redirect_value {
+      Some(path) => append_output_redirect(command, shell, path)
+      None => command
+    }
+  }
+  Ok(result)
+}

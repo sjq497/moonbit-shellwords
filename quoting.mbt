@@ -43,11 +43,29 @@ fn is_powershell_safe(c : Char) -> Bool {
 }
 
 ///|
-/// Quote `value` for a POSIX shell (`sh`, `bash`, `zsh`, `dash`).
+/// Whether `value` starts with `=`. Bare leading `=` is expanded as a command
+/// path by zsh's default `EQUALS` option, so it needs quoting even though `=`
+/// is otherwise in the POSIX safe set.
+fn starts_with_equals(value : String) -> Bool {
+  let chars = value.to_array()
+  chars.length() > 0 && chars[0] == '='
+}
+
+///|
+/// Quote `value` as a single argument for a POSIX shell (`sh`, `bash`, `dash`,
+/// `zsh`, `ksh`, Git Bash).
 ///
-/// The result is safe to paste into a shell command line: it is either the
-/// value itself (when no quoting is needed) or a single-quoted word, where an
-/// embedded `'` becomes `'\''`.
+/// The result is either the value itself (when no quoting is needed) or a
+/// single-quoted word, where an embedded `'` becomes `'\''`. The safe set is
+/// the one used by Python's `shlex.quote`, except that a leading `=` is always
+/// quoted so zsh's `EQUALS` expansion cannot rewrite `=cmd`.
+///
+/// This function quotes argument position only. For the program word use
+/// `Shell::join` or `Command::render`, which also handle shell reserved words
+/// and assignment-shaped words.
+///
+/// NUL (U+0000) is not checked here because no shell or OS argv can carry it;
+/// callers must reject NUL before rendering.
 ///
 /// ```mbt check
 /// test "quote_posix" {
@@ -62,7 +80,7 @@ pub fn quote_posix(value : String) -> String {
       safe = false
     }
   }
-  if safe {
+  if safe && !starts_with_equals(value) {
     return value
   }
   quote_posix_always(value)
@@ -107,8 +125,12 @@ pub fn escape_posix_double_quoted(value : String) -> String {
 }
 
 ///|
-/// Quote `value` for a POSIX shell and keep it readable: single-quote only the
-/// runs that need it and leave the safe parts bare.
+/// Quote `value` as a readable POSIX argument: single-quote only the runs that
+/// need it and leave the safe parts bare.
+///
+/// Values starting with `=` are quoted as a whole to avoid zsh's `EQUALS`
+/// expansion. This function quotes argument position only; use `Shell::join`
+/// or `Command::render` for the program word.
 ///
 /// ```mbt check
 /// test "quote_posix_mixed" {
@@ -118,6 +140,9 @@ pub fn escape_posix_double_quoted(value : String) -> String {
 pub fn quote_posix_mixed(value : String) -> String {
   if value.length() == 0 {
     return "''"
+  }
+  if starts_with_equals(value) {
+    return quote_posix_always(value)
   }
   let buf = StringBuilder()
   let mut in_quote = false
@@ -178,25 +203,39 @@ fn cmd_needs_quotes(c : Char) -> Bool {
 /// Wrap `value` in double quotes using the MSVCRT/`CommandLineToArgvW`
 /// convention, without asking whether quoting is needed.
 ///
-/// This is the pure `CreateProcess` layer: it knows about backslash runs
-/// before quotes, not about `cmd.exe` syntax.
-fn quote_windows_always(value : String) -> String {
+/// When `cmd_caret` is true, the structural quotes and the escaped quote are
+/// also caret-escaped for `cmd.exe`, and cmd syntax characters outside cmd's
+/// quote state get a caret. When false, this is the pure `CreateProcess` layer
+/// and knows nothing about cmd.exe syntax.
+fn quote_windows_escaped(value : String, cmd_caret : Bool) -> String {
   let buf = StringBuilder()
-  buf.write_char('"')
+  if cmd_caret {
+    buf.write_string("^\"")
+  } else {
+    buf.write_char('"')
+  }
   let mut backslashes = 0
   for c in value {
     if c == '\\' {
       backslashes = backslashes + 1
       buf.write_char(c)
     } else if c == '"' {
-      // Double the backslash run so it survives, then escape the quote.
+      // Double the backslash run so it survives, then escape the quote. The
+      // cmd.exe layer must not let this quote toggle cmd's own quote state.
       for i = 0; i < backslashes; i = i + 1 {
         buf.write_char('\\')
       }
       backslashes = 0
-      buf.write_string("\\\"")
+      if cmd_caret {
+        buf.write_string("\\^\"")
+      } else {
+        buf.write_string("\\\"")
+      }
     } else {
       backslashes = 0
+      if cmd_caret && cmd_needs_caret(c) {
+        buf.write_char('^')
+      }
       buf.write_char(c)
     }
   }
@@ -204,8 +243,17 @@ fn quote_windows_always(value : String) -> String {
   for i = 0; i < backslashes; i = i + 1 {
     buf.write_char('\\')
   }
-  buf.write_char('"')
+  if cmd_caret {
+    buf.write_string("^\"")
+  } else {
+    buf.write_char('"')
+  }
   buf.to_string()
+}
+
+///|
+fn quote_windows_always(value : String) -> String {
+  quote_windows_escaped(value, false)
 }
 
 ///|
@@ -213,7 +261,12 @@ fn quote_windows_always(value : String) -> String {
 /// parsed by the MSVCRT/`CommandLineToArgvW` rules.
 ///
 /// This layer does not know about `cmd.exe`; if the resulting command line
-/// will be interpreted by `cmd.exe`, use `quote_cmd` instead.
+/// will be interpreted by `cmd.exe`, use `quote_cmd` instead. It quotes
+/// argument position only; use `Shell::join` or `Command::render` for the
+/// program word.
+///
+/// NUL (U+0000) is not checked here because no Windows command line can carry
+/// it; callers must reject NUL before rendering.
 pub fn quote_create_process(value : String) -> String {
   let mut needs_quotes = value.length() == 0
   for c in value {
@@ -250,35 +303,7 @@ fn cmd_needs_caret(c : Char) -> Bool {
 /// `cmd.exe` removes the carets and hands MSVCRT a normal `"..."` argument.
 /// This prevents an embedded `"` from ending cmd's quoted region early.
 fn quote_cmd_caret(value : String) -> String {
-  let buf = StringBuilder()
-  buf.write_string("^\"")
-  let mut backslashes = 0
-  for c in value {
-    if c == '\\' {
-      backslashes = backslashes + 1
-      buf.write_char(c)
-    } else if c == '"' {
-      // Double the backslash run, then emit a CRT-escaped quote whose quote
-      // character is caret-escaped for cmd.exe.
-      for i = 0; i < backslashes; i = i + 1 {
-        buf.write_char('\\')
-      }
-      backslashes = 0
-      buf.write_string("\\^\"")
-    } else {
-      backslashes = 0
-      if cmd_needs_caret(c) {
-        buf.write_char('^')
-      }
-      buf.write_char(c)
-    }
-  }
-  // A trailing backslash would otherwise escape the closing quote.
-  for i = 0; i < backslashes; i = i + 1 {
-    buf.write_char('\\')
-  }
-  buf.write_string("^\"")
-  buf.to_string()
+  quote_windows_escaped(value, true)
 }
 
 ///|
@@ -317,6 +342,35 @@ pub fn quote_cmd(value : String) -> String {
   } else {
     quote_windows_always(value)
   }
+}
+
+///|
+/// Double every `%` in already-quoted text so batch-file percent expansion
+/// yields a literal percent sign.
+fn double_percent_signs(value : String) -> String {
+  let buf = StringBuilder()
+  for c in value {
+    if c == '%' {
+      buf.write_string("%%")
+    } else {
+      buf.write_char(c)
+    }
+  }
+  buf.to_string()
+}
+
+///|
+/// Quote one argument for a Windows `.bat`/`.cmd` batch file.
+///
+/// Batch files expand `%` (including positional forms such as `%1` and `%*`)
+/// before invoking the target program, so this applies `quote_cmd` and then
+/// doubles every `%`. Run the generated batch fragment with delayed expansion
+/// disabled (`setlocal DisableDelayedExpansion`) when values may contain `!`.
+///
+/// This is argument-position quoting; use `Command::render_cmd_batch` for a
+/// whole batch command line.
+pub fn quote_cmd_batch(value : String) -> String {
+  double_percent_signs(quote_cmd(value))
 }
 
 ///|
@@ -361,23 +415,28 @@ fn is_powershell_single_quote(c : Char) -> Bool {
 }
 
 ///|
-/// Always emit a PowerShell single-quoted literal, doubling every character
-/// that PowerShell recognises as a single-quote delimiter.
-fn quote_powershell_always(value : String) -> String {
+/// Escape `value` for the inside of a PowerShell single-quoted string,
+/// doubling every character PowerShell recognises as a single-quote delimiter.
+fn escape_powershell_single_quoted(value : String) -> String {
   let buf = StringBuilder()
-  buf.write_char('\'')
   for c in value {
     if is_powershell_single_quote(c) {
       buf.write_char(c)
     }
     buf.write_char(c)
   }
-  buf.write_char('\'')
   buf.to_string()
 }
 
 ///|
-/// Quote one value as a PowerShell single-quoted string literal.
+/// Always emit a PowerShell single-quoted literal.
+fn quote_powershell_always(value : String) -> String {
+  "'" + escape_powershell_single_quoted(value) + "'"
+}
+
+///|
+/// Quote one value as a PowerShell single-quoted string literal for argument
+/// position.
 ///
 /// Uses single quotes and doubles embedded quote characters (`'` and the
 /// Unicode smart single quotes U+2018..U+201B), which is the quoting form
@@ -387,9 +446,14 @@ fn quote_powershell_always(value : String) -> String {
 /// string.
 ///
 /// This is PowerShell language-level quoting (expressions, functions,
-/// cmdlets and scripts). Windows PowerShell 5.1 has a separate legacy
-/// marshaling layer when passing arguments to a native `.exe`; see `README.md`
-/// for that platform limitation.
+/// cmdlets and scripts) and works in Windows PowerShell 5.1 and PowerShell 7+.
+/// For invoking a native `.exe` with exact argv, use
+/// `Command::render_powershell_native`, which compensates for the different
+/// native argument marshaling layers; for the program word use `Shell::join`
+/// or `Command::render`.
+///
+/// NUL (U+0000) is not checked here because no OS argv can carry it; callers
+/// must reject NUL before rendering.
 pub fn quote_powershell(value : String) -> String {
   if is_powershell_safe_word(value) {
     return value

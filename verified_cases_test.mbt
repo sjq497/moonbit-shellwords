@@ -443,6 +443,27 @@ let verified_cases : Array[VerifiedCase] = [
     cmd: "\"a’ ; Write-Output INJECTED; #\"",
     powershell_checked: true,
   },
+  {
+    input: "=ls",
+    posix: "'=ls'",
+    powershell: "'=ls'",
+    cmd: "\"=ls\"",
+    powershell_checked: true,
+  },
+  {
+    input: "=foo:bar",
+    posix: "'=foo:bar'",
+    powershell: "'=foo:bar'",
+    cmd: "\"=foo:bar\"",
+    powershell_checked: true,
+  },
+  {
+    input: "=./tool",
+    posix: "'=./tool'",
+    powershell: "'=./tool'",
+    cmd: "\"=./tool\"",
+    powershell_checked: true,
+  },
 ]
 
 ///|

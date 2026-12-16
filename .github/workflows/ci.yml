@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - main
+    tags:
+      - "v*"
   pull_request:
   workflow_dispatch:
 
@@ -38,9 +40,10 @@ jobs:
       - name: moon check (warnings are errors)
         run: moon check --deny-warn
 
-      - name: format diff
+      - name: format and interface diff
         run: |
           moon fmt
+          moon info
           git diff --exit-code
 
       - name: moon test
@@ -66,6 +69,10 @@ jobs:
           moon run cmd/main -- split "git commit -m 'hello world'"
           moon run cmd/main -- quote --all "it's"
           moon run cmd/main -- join --shell posix git commit -m "a b"
+          test "$(moon run cmd/main -- render --shell powershell -- if x)" = "& 'if' x"
+          test "$(moon run cmd/main -- join --shell powershell -- if x)" = "& 'if' x"
+          moon run cmd/main -- render --shell cmd --batch -- python -c "print('%PATH%')" | grep -F "%%PATH%%"
+          if moon run cmd/main -- render --shell posix --native prog >/dev/null 2>&1; then exit 1; fi
 
       - name: run the documented example
         run: |
@@ -101,6 +108,17 @@ jobs:
       - name: compare with bash and pwsh (no file writes)
         run: python3 scripts/verify_against_shell.py --check
 
+      - name: install extra POSIX shells
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zsh mksh dash
+
+      - name: compare quoting across all POSIX shells
+        run: python3 scripts/verify_posix_shells.py
+
+      - name: verify command rendering and native argv across shells
+        run: python3 scripts/verify_render_argv.py
+
       - name: generated table must still build
         run: moon test --target wasm
 
@@ -120,3 +138,9 @@ jobs:
         env:
           SHELLWORDS_PWSH: powershell.exe
         run: python scripts/verify_against_shell.py --check
+
+      - name: compare POSIX shells available on Windows (Git Bash/dash)
+        run: python scripts/verify_posix_shells.py
+
+      - name: verify command rendering and native argv on Windows
+        run: python scripts/verify_render_argv.py

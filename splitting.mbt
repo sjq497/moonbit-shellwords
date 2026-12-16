@@ -16,6 +16,9 @@ pub(all) enum SplitErrorKind {
   /// was found. `split` only handles simple command lines, not pipelines,
   /// redirections, command lists or subshells.
   UnsupportedOperator
+  /// A NUL character (U+0000) was found. Operating-system argv strings cannot
+  /// contain NUL, so such an input has no valid argv result.
+  NulByte
 }
 
 ///|
@@ -35,6 +38,7 @@ pub fn SplitError::describe(self : SplitError) -> String {
     UnterminatedDoubleQuote => "unterminated double quote"
     TrailingEscape => "trailing backslash"
     UnsupportedOperator => "unsupported shell operator"
+    NulByte => "NUL byte"
   }
   "\{reason} at character \{self.position}"
 }
@@ -48,11 +52,13 @@ pub fn SplitError::describe(self : SplitError) -> String {
 ///
 /// Only simple commands are supported: an unquoted shell control operator
 /// (`;`, `&`, `|`, `<`, `>`, `(`, `)`) is rejected with `UnsupportedOperator`
-/// instead of being glued onto a neighbouring word.
+/// instead of being glued onto a neighbouring word. NUL (U+0000) is rejected
+/// with `NulByte` because OS argv strings cannot contain it.
 ///
 /// CRLF counts as one line break so Windows command lines work; a lone CR is an
 /// ordinary character, exactly as in POSIX. `\` followed by LF or CRLF is a
-/// line continuation either way.
+/// line continuation either way. This CRLF handling is a Windows-compatibility
+/// extension: a strict POSIX shell treats CR as an ordinary character.
 ///
 /// ```mbt check
 /// test "split" {
@@ -81,6 +87,13 @@ pub fn split_with(
   }
   let chars = input.to_array()
   let len = chars.length()
+  let mut nul_check = 0
+  while nul_check < len {
+    if chars[nul_check].to_int() == 0 {
+      return Err({ kind: NulByte, position: nul_check, })
+    }
+    nul_check = nul_check + 1
+  }
   let words : Array[String] = []
   let current = StringBuilder()
   let mut in_word = false

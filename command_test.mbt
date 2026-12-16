@@ -33,6 +33,32 @@ test "shell: quote and join dispatch" {
     @shellwords.Shell::Posix.join(["git", "commit", "-m", "a b"]),
     "git commit -m 'a b'",
   )
+  // `join` renders an argv vector (program first), including command-position
+  // rules and the PowerShell call operator.
+  assert_eq(@shellwords.Shell::Posix.join([]), "")
+  assert_eq(@shellwords.Shell::Posix.join(["if", "x"]), "'if' x")
+  assert_eq(@shellwords.Shell::Posix.join(["A=1", "victim"]), "'A=1' victim")
+  assert_eq(@shellwords.Shell::Posix.join_args(["if", "x"]), "if x")
+  assert_eq(@shellwords.Shell::Cmd.join(["if", "x"]), "\"if\" x")
+  assert_eq(@shellwords.Shell::PowerShell.join(["if", "x"]), "& 'if' x")
+  assert_eq(@shellwords.Shell::PowerShell.join_args(["if", "-n"]), "if '-n'")
+}
+
+///|
+test "shell: join and Command::render share one renderer" {
+  let argvs : Array[Array[String]] = [
+    ["git", "commit", "-m", "a b"],
+    ["if", "x"],
+    ["A=1", "victim"],
+    ["moon", "test", "--package", "my package"],
+  ]
+  for argv in argvs {
+    let tail = argv[1:].to_owned()
+    let cmd = @shellwords.Command::new(argv[0]).args(tail)
+    for shell in @shellwords.all_shells() {
+      assert_eq(shell.join(argv), cmd.render(shell))
+    }
+  }
 }
 
 ///|
@@ -139,6 +165,18 @@ test "command: program position handles reserved and assignment words" {
     @shellwords.Command::new("rem").arg("x").render(@shellwords.Shell::Cmd),
     "\"rem\" x",
   )
+  // zsh-specific reserved words are quoted as program names too.
+  for word in ["repeat", "foreach", "end", "nocorrect"] {
+    assert_eq(
+      @shellwords.Command::new(word).arg("ARG").render(@shellwords.Shell::Posix),
+      "'" + word + "' ARG",
+    )
+  }
+  // A leading `@` is cmd's echo-suppression prefix, not part of the program.
+  assert_eq(
+    @shellwords.Command::new("@foo").arg("ARG").render(@shellwords.Shell::Cmd),
+    "\"@foo\" ARG",
+  )
 }
 
 ///|
@@ -177,4 +215,164 @@ test "command: empty program renders as an empty word" {
   let cmd = @shellwords.Command::new("")
   assert_eq(cmd.render(@shellwords.Shell::Posix), "''")
   assert_eq(cmd.arg_count(), 0)
+}
+
+///|
+test "command: accessors return independent copies" {
+  let cmd = @shellwords.Command::new("git").arg("a")
+  assert_eq(cmd.program(), "git")
+  let copied = cmd.argv()
+  copied.push("mutated")
+  assert_eq(cmd.argv(), ["git", "a"])
+  assert_eq(cmd.arg_count(), 1)
+}
+
+///|
+test "command: checked rendering rejects NUL" {
+  let ok = @shellwords.Command::new("moon").arg("test")
+  assert_eq(ok.try_render(@shellwords.Shell::Posix), Ok("moon test"))
+  assert_eq(
+    ok.try_render(@shellwords.Shell::Posix, redirect="out.txt"),
+    Ok("moon test > out.txt"),
+  )
+  assert_eq(
+    ok.try_render(@shellwords.Shell::Posix, native=true),
+    Ok("moon test"),
+  )
+  assert_eq(
+    ok.try_render(
+      @shellwords.Shell::PowerShell,
+      redirect="a[b].txt",
+      native=true,
+    ),
+    Ok(ok.render_powershell_native(redirect="a[b].txt")),
+  )
+  let bad_program = @shellwords.Command::new("a\u{0}b")
+  assert_eq(
+    bad_program.try_render(@shellwords.Shell::Posix),
+    Err(@shellwords.NulInProgram),
+  )
+  let bad_arg = @shellwords.Command::new("moon").arg("ok").arg("b\u{0}c")
+  assert_eq(
+    bad_arg.try_render(@shellwords.Shell::Posix),
+    Err(@shellwords.NulInArgument(1)),
+  )
+  assert_eq(
+    ok.try_render(@shellwords.Shell::Posix, redirect="out\u{0}.txt"),
+    Err(@shellwords.NulInPath),
+  )
+  assert_eq(
+    @shellwords.RenderError::NulInProgram.describe(),
+    "NUL in program name",
+  )
+  assert_eq(
+    @shellwords.RenderError::NulInArgument(2).describe(),
+    "NUL in argument 2",
+  )
+  assert_eq(
+    @shellwords.RenderError::NulInPath.describe(),
+    "NUL in redirect path",
+  )
+  // Checked `Shell::join` validates argv[0] and argument indexes separately.
+  assert_eq(@shellwords.Shell::Posix.try_join(["if", "x"]), Ok("'if' x"))
+  assert_eq(@shellwords.Shell::Posix.try_join([]), Ok(""))
+  assert_eq(
+    @shellwords.Shell::Posix.try_join(["a\u{0}", "x"]),
+    Err(@shellwords.NulInProgram),
+  )
+  assert_eq(
+    @shellwords.Shell::Posix.try_join(["echo", "a\u{0}"]),
+    Err(@shellwords.NulInArgument(0)),
+  )
+}
+
+///|
+test "command: batch rendering doubles percent signs" {
+  assert_eq(
+    @shellwords.Command::new("python").arg("a%b").render_cmd_batch(),
+    "python a%%b",
+  )
+  assert_eq(
+    @shellwords.Command::new("@foo").arg("%1").render_cmd_batch(),
+    "\"@foo\" %%1",
+  )
+  assert_eq(
+    @shellwords.Command::new("if").arg("%*").render_cmd_batch(),
+    "\"if\" %%*",
+  )
+  assert_eq(
+    @shellwords.Command::new("python").arg("a b%").render_cmd_batch(),
+    "python \"a b%%\"",
+  )
+  assert_eq(
+    @shellwords.Command::new("python")
+    .arg("a%b")
+    .render_cmd_batch(redirect="out%1.txt"),
+    "python a%%b > out%%1.txt",
+  )
+  assert_eq(
+    @shellwords.Command::new("python")
+    .arg("a%b")
+    .try_render(@shellwords.Shell::Cmd, batch=true),
+    Ok("python a%%b"),
+  )
+  assert_eq(
+    @shellwords.Command::new("python")
+    .arg("a%b")
+    .try_render(@shellwords.Shell::Cmd, batch=true, redirect="out%1.txt"),
+    Ok("python a%%b > out%%1.txt"),
+  )
+}
+
+///|
+test "command: raw CreateProcess rendering" {
+  let cmd = @shellwords.Command::new("C:\\Program Files\\tool.exe")
+    .arg("a b")
+    .arg("a&b")
+  assert_eq(
+    cmd.render_create_process(),
+    "\"C:\\Program Files\\tool.exe\" \"a b\" a&b",
+  )
+  assert_eq(cmd.render_create_process_args(), "\"a b\" a&b")
+  assert_eq(
+    @shellwords.Command::new("python").render_create_process(),
+    "python",
+  )
+  assert_eq(@shellwords.Command::new("python").render_create_process_args(), "")
+}
+
+///|
+test "command: PowerShell native renderer covers PS5 and PS7 branches" {
+  assert_eq(
+    @shellwords.Command::new("moon").render_powershell_native(),
+    "& 'moon'",
+  )
+  let native = @shellwords.Command::new("python").arg("hello world")
+  assert_eq(
+    native.render_powershell_native(),
+    "& { if ($PSVersionTable.PSVersion.Major -ge 7 -and $PSNativeCommandArgumentPassing -ne 'Legacy') { & 'python' 'hello world' } else { Invoke-Expression '& ''python'' --% \"hello world\"' } }",
+  )
+  assert_eq(
+    native.render_powershell_native(redirect="out.txt"),
+    "& { if ($PSVersionTable.PSVersion.Major -ge 7 -and $PSNativeCommandArgumentPassing -ne 'Legacy') { & 'python' 'hello world' } else { Invoke-Expression '& ''python'' --% \"hello world\"' } } > out.txt",
+  )
+  assert_eq(
+    native.render_powershell_native(redirect="a[b].txt"),
+    "& { if ($PSVersionTable.PSVersion.Major -ge 7 -and $PSNativeCommandArgumentPassing -ne 'Legacy') { & 'python' 'hello world' } else { Invoke-Expression '& ''python'' --% \"hello world\"' } } | Out-File -LiteralPath 'a[b].txt'",
+  )
+  // PS5 stop-parsing uses doubled quotes so `|` stays inside PowerShell's
+  // naive quote state and every argument leaves an even quote parity.
+  let piped = @shellwords.Command::new("python").arg("a\"b|c")
+  let expected = "& { if ($PSVersionTable.PSVersion.Major -ge 7 -and $PSNativeCommandArgumentPassing -ne 'Legacy') { " +
+    "& 'python' 'a\"b|c' } else { Invoke-Expression '" +
+    "& ''python'' --% \"a\"\"b|c\"" +
+    "' } }"
+  assert_eq(piped.render_powershell_native(), expected)
+  // Exercise backslash runs before a quote and at the end of the value; the
+  // exact argv is checked against real PowerShell in verify_render_argv.py.
+  let with_backslashes = @shellwords.Command::new("python")
+    .arg("a\\")
+    .arg("a\\\"b")
+    .render_powershell_native()
+  assert_eq(with_backslashes.contains("\"\""), true)
 }

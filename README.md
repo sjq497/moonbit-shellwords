@@ -8,7 +8,7 @@
 
 > 把一组参数（argv）安全地渲染成某个 shell 能正确执行的命令行，并把用户输入的简单命令行安全地切回 argv。
 
-支持三种方言：**POSIX sh**（bash/dash/zsh/ksh）、**Windows cmd.exe** 与 **PowerShell**。
+支持三类环境：**POSIX shell**（bash / dash / zsh / ksh / mksh / sh，以及 Windows 上的 Git Bash）、**Windows cmd.exe / `.bat`** 与 **PowerShell 5.1 / PowerShell 7+**。
 
 ```moonbit
 let cmd = @shellwords.Command::new("cp")
@@ -35,10 +35,10 @@ println(cmd.render(@shellwords.Shell::Cmd))   // cp -r "src dir" "dst dir"
 
 ## 特性
 
-- **切分（splitting）**：实现 POSIX 简单命令的词识别规则——单引号、双引号、反斜杠转义、`\`+换行续行、可选 `#` 注释、空参数（`''`）保留；出错时给出**字符位置**与原因。未引用的 shell 控制运算符（`;`、`&`、`|`、`<`、`>`、`(`、`)`）返回 `UnsupportedOperator`，不会静默粘进相邻词。
-- **引用（quoting）**：POSIX、cmd.exe（含内嵌 `"` 的 caret 层）与 PowerShell（含 U+2018–U+201B 弯单引号）三套规则，外加 `quote_create_process`（纯 `CreateProcess`/MSVCRT 参数）、`quote_posix_mixed`（尽量少加引号的"可读版"）与 `escape_posix_double_quoted`（嵌在 `"..."` 里的转义）。
-- **命令构造器**：`Command` 保存原始 argv，渲染时才转义，因此同一条命令可以一次渲染成三种 shell 的写法；`render` 会处理程序位（POSIX 保留字/赋值词、cmd 语法字、PowerShell 始终用 `& '<program>'`）。
-- **质量**：63 个测试（含 QuickCheck 属性测试与 CLI 解析测试）、核心包 100% 行覆盖、并与真实的 **bash** 和 **Windows PowerShell 5.1** 的函数参数位置逐字节对比验证，cmd.exe 另有独立 argv/重定向 oracle（见[验证方式](#验证方式)与[设计与边界](#设计与边界)）。
+- **切分（splitting）**：实现 POSIX 简单命令的词识别规则——单引号、双引号、反斜杠转义、`\`+换行续行、可选 `#` 注释、空参数（`''`）保留；出错时给出**字符位置**与原因。未引用的 shell 控制运算符（`;`、`&`、`|`、`<`、`>`、`(`、`)`）返回 `UnsupportedOperator`，NUL 返回 `NulByte`，不会静默粘词或返回 OS 不可执行的 argv。
+- **引用（quoting）**：POSIX（含 zsh `EQUALS` 的前导 `=` 保护）、cmd.exe（含内嵌 `"` 的 caret 层与批处理 `%` 双写）与 PowerShell（含 U+2018–U+201B 弯单引号）三套规则，外加 `quote_create_process`（纯 `CreateProcess`/MSVCRT 参数）、`quote_posix_mixed`（尽量少加引号的"可读版"）与 `escape_posix_double_quoted`（嵌在 `"..."` 里的转义）。
+- **命令构造器**：`Command` 保存私有 argv，渲染时才转义，因此同一条命令可以一次渲染成多种 shell 的写法；`Shell::join` 与 `Command::render` 共用同一个渲染器，统一处理程序位（POSIX 保留字/赋值词、cmd 语法字与前导 `@`、PowerShell 始终 `& '<program>'`）以及 `render_redirect`、批处理模式、PowerShell 原生 `.exe` 和 raw `CreateProcess` 命令行。
+- **质量**：72 个测试（含 QuickCheck 属性测试与 CLI 解析测试）、核心包 100% 行覆盖；验证脚本在真实 **bash / dash / zsh / ksh / mksh / Git Bash**、**cmd.exe**、**Windows PowerShell 5.1** 与 **PowerShell 7+** 上执行 quote、程序位、重定向与原生 argv 对比（见[验证方式](#验证方式)与[设计与边界](#设计与边界)）。
 - **零依赖**：库本身只依赖 MoonBit 标准库，测试包额外使用 `moonbitlang/core/quickcheck`。
 
 ## 安装
@@ -51,7 +51,7 @@ moon add sjq497/shellwords
 
 ```moonbit
 import {
-  "sjq497/shellwords@0.1.2",
+  "sjq497/shellwords@0.2.0",
 }
 ```
 
@@ -90,10 +90,10 @@ roundtrip ok  : true
 最小用法：
 
 ```moonbit
-// 1) argv -> 命令行
+// 1) argv -> 命令行（第一个元素是程序名，走程序位规则）
 let line = @shellwords.Shell::Posix.join(["git", "commit", "-m", "fix: it's fine"])
 
-// 2) 命令行 -> argv（回到原来的四个元素）
+// 2) 简单命令行 -> argv（回到原来的四个元素）
 let argv = @shellwords.split(line).unwrap()
 
 // 3) 单独引用一个参数
@@ -104,19 +104,25 @@ let quoted = @shellwords.quote_cmd("C:\\Program Files") // "C:\Program Files"
 
 | 名称 | 说明 |
 | --- | --- |
-| `split(String) -> Result[Array[String], SplitError]` | 按 POSIX 简单命令规则切分；未引用的 shell 运算符返回 `UnsupportedOperator` |
+| `split(String) -> Result[Array[String], SplitError]` | 按 POSIX 简单命令规则切分；未引用的 shell 运算符返回 `UnsupportedOperator`，NUL 返回 `NulByte` |
 | `split_with(String, comments? : Bool)` | 同上，可开启 `#` 注释 |
 | `split_or_empty(String) -> Array[String]` | 失败时返回空数组的便捷封装 |
-| `quote_posix(String) -> String` | 需要时才加单引号（安全字符集与 Python `shlex.quote` 一致） |
+| `quote_posix(String) -> String` | 参数位置引用；需要时加单引号，前导 `=` 总是加引号（防 zsh `EQUALS`） |
 | `quote_posix_always(String)` | 始终单引号包裹 |
 | `quote_posix_mixed(String)` | 只给"必须加引号"的片段加引号，结果更易读 |
 | `escape_posix_double_quoted(String)` | 用于 `"..."` 内部的转义 |
 | `quote_cmd(String) -> String` | cmd.exe 命令行参数引用（含内嵌 `"` 的 caret 层） |
+| `quote_cmd_batch(String) -> String` | `.bat`/`.cmd` 参数引用；在 `quote_cmd` 基础上双写 `%` |
 | `quote_create_process(String) -> String` | 纯 `CreateProcess`/MSVCRT 参数引用（不经过 cmd.exe） |
 | `quote_powershell(String) -> String` | PowerShell 语言层单引号字面量（`'` 与 U+2018–U+201B 双写） |
-| `Shell::{Posix, Cmd, PowerShell}` | 方言分发：`quote`、`join`、`name`、`parse` |
-| `Command::new(program).arg(...).args([...])` | 命令构造器；`render(shell)` 处理程序位与参数位、`argv()`、`arg_count()`、`render_redirect(shell, path)` |
-| `SplitError::{kind, position, describe()}` | 结构化的错误：`UnterminatedSingleQuote` / `UnterminatedDoubleQuote` / `TrailingEscape` / `UnsupportedOperator` |
+| `Shell::{Posix, Cmd, PowerShell}` | 方言分发：`quote`、`join(argv)`（含程序位）、`join_args(args)`、`try_join`、`name`、`parse` |
+| `Command::new(program).arg(...).args([...])` | 命令构造器，字段私有；`program()`、`arg_count()`、`argv()`、`render(shell)`、`render_redirect(shell, path)` |
+| `Command::try_render(shell, redirect?, native?, batch?)` | 可失败渲染：拒绝程序/参数/重定向路径中的 NUL；支持重定向、PowerShell 原生与 cmd 批处理模式 |
+| `Command::render_cmd_batch(redirect?)` | 生成直接写入 `.bat`/`.cmd` 的命令行（`%` 双写） |
+| `Command::render_powershell_native(redirect?)` | 兼容 Windows PowerShell 5.1 / PowerShell 7+ 原生 `.exe` 参数层的 PowerShell 命令 |
+| `Command::render_create_process()` / `render_create_process_args()` | 纯 MSVCRT raw Windows 命令行 / 仅参数字符串（可配合 `Start-Process`、`ProcessStartInfo.Arguments`） |
+| `SplitError::{kind, position, describe()}` | 结构化错误：`UnterminatedSingleQuote` / `UnterminatedDoubleQuote` / `TrailingEscape` / `UnsupportedOperator` / `NulByte` |
+| `RenderError::{NulInProgram, NulInArgument, NulInPath, describe()}` | 可失败渲染的 NUL 错误 |
 
 ## 命令行工具
 
@@ -140,11 +146,17 @@ powershell: 'it''s'
 $ moon run cmd/main -- join --all rm -rf "my dir"
 posix: rm -rf 'my dir'
 cmd: rm -rf "my dir"
-powershell: rm '-rf' 'my dir'
+powershell: & 'rm' '-rf' 'my dir'
+
+$ moon run cmd/main -- render --shell powershell -- if x
+& 'if' x
+
+$ moon run cmd/main -- render --shell cmd --redirect "out file.txt" -- python -c "print(1)"
+python -c "print(1)" > "out file.txt"
 
 $ moon run cmd/main -- split "a 'b"
 shellwords: unterminated single quote at character 2
-# 退出码 2
+# 退出码 2（错误写到 stderr）
 
 $ moon run cmd/main -- quote -- -n        # `--` 之后一律按数据
 -n
@@ -160,51 +172,61 @@ shellwords: unknown option: --nope (put data that starts with `-` after `--`)
 # 退出码 1
 ```
 
-参数解析：各子命令只接受自己列出的选项（`split` 仅 `-c/--comments`、`--json`；`quote`/`join` 仅 `-s/--shell`、`-a/--all`、`--json`），无效选项报错退出（码 1）；`--all` 与 `--shell` 不能同时使用；`--` 终止选项，其后的 `-c` / `--json` 都当数据；`split` 只接受**一个**命令行参数，多个时报错并提示用引号包住，不会静默拼接。
+参数解析：各子命令只接受自己列出的选项（`split` 仅 `-c/--comments`、`--json`；`quote`/`join` 仅 `-s/--shell`、`-a/--all`、`--json`；`render` 额外支持 `--native`、`--batch`、`-r/--redirect`，不接受 `--json`/`--all`/`--comments`），无效选项报错退出（码 1）到 stderr；`--all` 与 `--shell` 不可同时使用；`--native` 需要 `--shell powershell`，`--batch` 需要 `--shell cmd`；`--` 终止选项，其后的 `-c` / `--json` 都当数据；`join`/`render` 把第一个位置参数当程序名；`split` 只接受**一个**命令行参数，多个时报错并提示用引号包住，不会静默拼接。
 
-## 三种方言的具体规则
+## 方言与运行环境的具体规则
 
-**POSIX sh**（`sh`/`bash`/`dash`/`zsh`/`ksh`）
+**POSIX shell**（`sh` / `bash` / `dash` / `zsh` / `ksh` / `mksh`，以及 Windows Git Bash）
 
-- 拆词：空白分隔；`'...'` 内容全字面；`"..."` 内只识别 `\` 对 `$`、`` ` ``、`"`、`\`、换行的转义；引号外的 `\x` 表示 `x` 字面；`\`+换行是续行（直接删除）；`#` 仅当位于词首才是注释（`split` 默认关闭注释）。只解析简单命令；未引用的 `;`、`&`、`|`、`<`、`>`、`(`、`)` 返回 `UnsupportedOperator`，不解析管道、重定向或命令列表；这些字符在引号或反斜杠内仍是普通字符。
-- 换行：`\n` 与 `\r\n` 都算行尾（CRLF 兼容 Windows 文本），`\`+`\n`、`\`+`\r\n` 都是续行（包括双引号内部）；**孤立 CR 是普通字符**（与 POSIX 一致，不会被当成空白）。
-- 引用：安全字符集 `[A-Za-z0-9@%+=:,./_-]` 之外一律单引号包裹，内部的 `'` 写成 `'\''`。`quote_posix`/`quote_posix_mixed` 针对**参数位置**；程序名请用 `Command::render`，它会对保留字（`if`/`for`/`time` 等）与赋值词（`A=1`）强制加引号。
-- 已验证：本库的输出由真实 GNU bash 按"恰好一个参数"展开后与原字符串逐字节相同（具体版本记录在 `verified_cases_test.mbt` 表头）。
+- 拆词：空白分隔；`'...'` 内容全字面；`"..."` 内只识别 `\` 对 `$`、`` ` ``、`"`、`\`、换行的转义；引号外的 `\x` 表示 `x` 字面；`\`+换行是续行（直接删除）；`#` 仅当位于词首才是注释（`split` 默认关闭注释）。只解析简单命令；未引用的 `;`、`&`、`|`、`<`、`>`、`(`、`)` 返回 `UnsupportedOperator`，不解析管道、重定向或命令列表；这些字符在引号或反斜杠内仍是普通字符。NUL 返回 `NulByte`。
+- 换行：`\n` 与 `\r\n` 都算行尾，`\`+`\n`、`\`+`\r\n` 都是续行（包括双引号内部）；**孤立 CR 是普通字符**。CRLF 处理是库的 Windows 兼容扩展，严格 POSIX shell（如 dash）把 CR 当普通字符；Git/MSYS Bash 在 Windows 上会从脚本文本中剥掉 CR，属于其运行环境行为。
+- 引用：安全字符集 `[A-Za-z0-9@%+=:,./_-]` 之外一律单引号包裹，内部的 `'` 写成 `'\''`；**前导 `=` 无论其余字符是否安全都会加引号**，防止 zsh 默认 `EQUALS` 选项把 `=cmd` 展开成命令路径。`quote_posix`/`quote_posix_mixed` 针对**参数位置**；程序名请用 `Shell::join(argv)` 或 `Command::render`，它们会对 POSIX/bash/zsh/ksh 保留字并集（`if`/`for`/`time`/`select`/`function`/`coproc`/`repeat`/`foreach`/`end`/`nocorrect` 等）与赋值词（`A=1`）强制加引号。
+- 已验证：本库的输出由真实 bash、dash、zsh、ksh、mksh 与 Git Bash 按"恰好一个参数"展开后与原字符串逐字节相同（`scripts/verify_posix_shells.py`；版本记录在 `verified_cases_test.mbt` 表头）。
+- 边界：shell 内建命令与别名仍会优先于同名外部程序；交互式 Bash 开启 history expansion 时 `escape_posix_double_quoted` 不转义 `!`，非交互 POSIX shell 与单引号引用不受影响。
 
-**Windows cmd.exe**（`CreateProcess` + MSVCRT 参数解析）
+**Windows cmd.exe**（`CreateProcess` + MSVCRT 参数解析，以及 `.bat`/`.cmd`）
 
 - 含空格、制表符、双引号、cmd 元字符（`&`、`|`、`<`、`>`、`^`、`(`、`)`）或 token 分隔符（`;`、`,`、`=`）时整体加双引号；引号前的反斜杠串翻倍，结尾反斜杠翻倍（否则会吃掉收尾引号）。元字符在引号内按字面传递，因此 `a&b` 渲染为 `"a&b"`，`a^b` 渲染为 `"a^b"`。
 - 值本身含双引号时，再加一层 cmd.exe caret 转义（结构引号写成 `^"`，引号外语法字符写 `^x`），cmd.exe 去掉 caret 后交给 MSVCRT 的仍是正确的 `"..."` 参数。因此 `a"b&echo x` 不会让 `&` 脱离引号变成第二条命令。
-- 直接调用 `CreateProcess` 而不经过 `cmd.exe` 时用 `quote_create_process`；它只做纯 MSVCRT 编码，不处理 cmd 元字符。
-- 程序位：`if`/`for`/`rem` 等 cmd 语法字由 `Command::render` 强制加引号。
-- 已知限制：cmd.exe 会在引号内也展开 `%VAR%`（延迟展开下还有 `!VAR!`），本库**不**做该层转义——该行为取决于调用方是否需要保留变量语义，详见下文"设计与边界"。
-- 已知限制：`cmd.exe` 按行解析，引号内的 CR/LF 仍会截断命令行，含换行的参数无法经命令行传递；`quote_cmd` 会对这类值加引号，但不保证跨行可用。
+- 直接调用 `CreateProcess` 而不经过 `cmd.exe` 时用 `quote_create_process`；它只做纯 MSVCRT 编码，不处理 cmd 元字符。`Command::render_create_process()` / `render_create_process_args()` 生成 raw Windows 命令行。
+- 程序位：`if`/`for`/`rem` 等 cmd 语法字以及前导 `@`（cmd 的回显抑制前缀）由 `Command::render` 强制加引号，避免 `@foo` 被执行成 `foo`。
+- 批处理：`quote_cmd_batch` / `Command::render_cmd_batch` 在 `quote_cmd` 基础上把所有 `%` 双写，使 `%1`、`%*`、`%0`、`%VAR%` 等在直接写入 `.bat`/`.cmd` 时保持字面量；含 `!` 的值要求批处理文件先执行 `setlocal DisableDelayedExpansion`。
+- 已知限制：`cmd.exe /c` 会在引号内也展开 `%VAR%`（延迟展开下还有 `!VAR!`），`quote_cmd` 不做该层转义；若需要字面量，请用批处理模式或在调用方预处理。`cmd.exe` 按行解析，引号内的 CR/LF 仍会截断命令行。
+- 批处理转发限制：`.bat` 中使用 `%*`/`%1` 转发参数会触发批处理二次解析；`quote_cmd`/`quote_cmd_batch` 的输出不保证经这种转发后仍原样到达最终程序，包裹 `"` 与元字符组合可能截断/执行额外命令。对不可信参数应直接调用目标程序，避免经 `%*` 转发。
 
-**PowerShell**（5.1 与 7+，语言层参数）
+**PowerShell**（Windows PowerShell 5.1 与 PowerShell 7+）
 
-- 安全字符集之外一律单引号包裹；单引号内不做任何展开。除 ASCII `'` 外，PowerShell 也把 U+2018–U+201B（`‘’‚‛`）当作单引号定界符，这些字符与 `'` 一样同字符双写。
-- 以 `-` 开头的值（PowerShell 会当成参数名绑定）、整词 `.` / `..`（点源操作符）以及数字字面量形态（`123`、`.5`、`1e3`、`0x10`、`1kb` 等）同样加引号，避免绑定为开关或 Int32/Double 等非字符串类型。
-- `Command::render(PowerShell)` 始终使用调用符与单引号程序名：`& 'moon' test`、`& 'C:\Program Files\tool.exe' '-x'`，避免关键字或数字表达式占据程序位；只拼参数的 `Shell::join` 不加调用符。
-- 已知限制（Windows PowerShell 5.1 原生可执行文件）：这里保证的是 PowerShell **语言层**单引号字面量。PowerShell 5.1 把参数传给原生 `.exe` 时还有一层 legacy marshaling，可能丢弃空参数、破坏内嵌 `"`/尾部 `\` 或把 `--%` 当停止解析符；详见下文"设计与边界"。
+- 语言层：安全字符集之外一律单引号包裹；单引号内不做任何展开。除 ASCII `'` 外，PowerShell 也把 U+2018–U+201B（`‘’‚‛`）当作单引号定界符，这些字符与 `'` 一样同字符双写。
+- 参数类型：以 `-` 开头的值（参数名绑定）、整词 `.` / `..`（点源操作符）以及数字字面量形态（`123`、`.5`、`1e3`、`0x10`、`1kb` 等）同样加引号，避免绑定为开关或 Int32/Double 等非字符串类型。
+- 命令位：`Shell::join(argv)` 与 `Command::render(PowerShell)` 始终使用调用符与单引号程序名：`& 'moon' test`、`& 'C:\Program Files\tool.exe' '-x'`，避免关键字或数字表达式占据程序位；`Shell::join_args` 仅拼参数片段，不加调用符。
+- 原生 `.exe`：`Command::render_powershell_native(redirect?)` 在运行时按版本分支：PowerShell 7 的 `Windows`/`Standard` 模式使用单引号字面量；PowerShell 5.1 / `Legacy` 使用 stop-parsing + 双写引号的 MSVCRT 参数编码，在 PS5.1 与 pwsh 7.7 上对空串、内嵌引号、尾部反斜杠、`|`、`&`、`;`、Unicode 等大量值验证精确 argv。其平台边界：PS5.1 分支仍会展开 `%VAR%`；PowerShell 7 原生命令处理器会吞掉**恰为 `--%`** 的单个参数；PS5.1 分支不涵盖含 CR/LF 的参数。
+- 精确 raw 回退：若参数落入上述原生边界，使用 `Command::render_create_process()` / `render_create_process_args()` 配合 `Start-Process -ArgumentList` 或 .NET `ProcessStartInfo.Arguments`（会改变 PowerShell 管道/流语义），或由 .NET 直接调用。普通 cmdlet/函数/脚本继续用 `render(Shell::PowerShell)`，不要用 native 版本。
+- 重定向：PowerShell 的 `>` 即使在路径加单引号后仍按 provider 通配符解析，因此路径含 `[`/`]`/`*`/`?` 时改用 `| Out-File -LiteralPath`。`[`/`]` 在 Windows 是合法文件名字符，会写入字面文件；`*`/`?` 在 Windows 不是合法文件名字符，运行时会报 `Illegal characters in path.`（不覆盖其他文件，fail-closed）。
 
 ## 验证方式
 
-除了常规单测，仓库里有三层"对抗性"验证，都可以复现：
+除了常规单测，仓库有四个针对真实 shell 的验证脚本与一组属性测试，都可以复现：
 
-1. **与真实 shell 对比**：`scripts/verify_against_shell.py` 取 60 个刁钻输入（空串、纯空格、单/双引号及其组合、反斜杠串、`$`、反引号、分号、管道、`\n`、`\t`、CJK、emoji、数字形态、弯单引号……），让本库生成引用形式，交给真实 shell 展开，再逐字节比对，并把通过的结果写成 `verified_cases_test.mbt` 表格测试。生成文件的头部记录了验证时的 shell 版本；`--check` 会把生成结果与仓库里的表格逐字符比对，表格过期即失败。POSIX 侧用 `set --` 检查**恰好一个参数**后按字节读回；PowerShell 侧把引用结果贴在参数位置（`ValueFromRemainingArguments`）验证 PowerShell 语言层的字符串绑定及类型（**不是** Windows PowerShell 5.1 原生 `.exe` 的 argv）。
-2. **cmd.exe 独立 oracle**：`scripts/verify_cmd_argv.py`（Windows）把 `quote_cmd` 的结果交给真实 `cmd.exe /c`，由 Python 打印实际收到的 argv 再逐字节比对；前缀用 `subprocess.list2cmdline` 这个独立实现引用，避免自证。除了单值，还会把每个值与含元字符的哨兵参数前后拼接、并验证含 `"` 值后的重定向，覆盖跨参数引号状态与重定向劫持。`%VAR%` 展开与 CR/LF 截断是 cmd.exe 的固有边界，脚本以白名单显式记录；白名单用例重新通过时会报 stale 并失败；其余任何偏差都算失败。
-3. **属性测试**：用 `moonbitlang/core/quickcheck` 随机生成任意字符串与 argv，验证
+1. **主引用 oracle**：`scripts/verify_against_shell.py` 取 63 个刁钻输入（空串、纯空格、单/双引号及其组合、反斜杠串、`$`、反引号、分号、管道、`\n`、`\t`、CJK、emoji、数字形态、弯单引号、zsh 前导 `=`……），让本库生成引用形式，交给真实 shell 展开，再逐字节比对，并把通过的结果写成 `verified_cases_test.mbt` 表格测试。`--check` 只接受该参数；正文（第一个 `///|` 之后）逐字符比对，头部原样记录本机 shell 版本、不参与跨机器比较；表格过期即失败。POSIX 侧用 `set --` 检查**恰好一个参数**后按字节读回；PowerShell 侧把引用结果贴在参数位置（`ValueFromRemainingArguments`）验证 PowerShell 语言层的字符串绑定及类型。
+2. **多 POSIX shell 矩阵**：`scripts/verify_posix_shells.py` 自动发现 bash / dash / zsh / ksh / mksh / sh / Git Bash 等 shell，用同一语料逐个 roundtrip，专门防止 zsh `EQUALS` 之类的方言扩展漏网。
+3. **cmd.exe 独立 oracle**：`scripts/verify_cmd_argv.py`（Windows）把 `quote_cmd` 的结果交给真实 `cmd.exe /c`，由 Python 打印实际收到的 argv 再逐字节比对；前缀用 `subprocess.list2cmdline` 这个独立实现引用，避免自证。除了单值，还会把每个值与含元字符的哨兵参数前后拼接、并验证含 `"` 值后的重定向，覆盖跨参数引号状态与重定向劫持。`%VAR%` 展开与 CR/LF 截断是 cmd.exe 的固有边界，脚本以白名单显式记录；白名单用例重新通过时会报 stale 并失败。
+4. **命令渲染 oracle**：`scripts/verify_render_argv.py` 通过 CLI `render` 生成整条命令并在真实 shell 执行：验证程序位保留字/赋值词/zsh `repeat`/cmd `@foo`（临时目录里的假程序），验证重定向目标（含 PowerShell `a[b].txt` 字面路径），验证 cmd 批处理 `%`/`!` 模式，以及 PowerShell 5.1 与 pwsh 7 的语言层与原生 `.exe` argv 渲染（跳过已文档化的 `%VAR%`/`--%`/CR/LF 平台边界）。
+5. **属性测试**：用 `moonbitlang/core/quickcheck` 随机生成任意字符串与 argv，验证
    `split(join(argv)) == argv`、`split(quote(x)) == [x]`、以及"切分→再拼接→再切分"的稳定性。
 
 ```bash
-# 重新跑真实 shell 比对并刷新 verified_cases_test.mbt
+# 重新跑主引用比对并刷新 verified_cases_test.mbt
 python3 scripts/verify_against_shell.py
 
 # 只校验、不写文件（CI 用），表格过期会失败
 python3 scripts/verify_against_shell.py --check
 
-# Windows：用真实 cmd.exe 校验 quote_cmd（CI 的 windows 作业）
+# 跨 bash/dash/zsh/ksh/mksh/Git Bash 校验 quote_posix
+python3 scripts/verify_posix_shells.py
+
+# Windows：用真实 cmd.exe / PowerShell 5.1 / pwsh 校验
 python scripts/verify_cmd_argv.py
+python scripts/verify_render_argv.py
 ```
 
 ## 测试与覆盖率
@@ -217,9 +239,9 @@ moon coverage analyze -p sjq497/shellwords
 # => All source files are fully covered
 ```
 
-当前：**63 个测试全部通过**，核心包 `sjq497/shellwords` **行覆盖 100%**（`cmd/main` 与 `examples` 属于演示可执行包，未计入覆盖率门槛）。
+当前：**72 个测试全部通过**，核心包 `sjq497/shellwords` **行覆盖 100%**（`cmd/main` 与 `examples` 属于演示可执行包，未计入覆盖率门槛）。
 
-CI（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）在三个操作系统上跑 `moon check --deny-warn`、`moon fmt` 后 `git diff` 干净、`moon test --target all`（debug 与 release），另有四个独立作业：构建并运行示例、覆盖率门槛、真实 shell 比对、cmd.exe 验证；Windows 作业还会用 Windows PowerShell 5.1 复核语言层参数绑定。
+CI（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）在三个操作系统上跑 `moon check --deny-warn`、`moon fmt` + `moon info` 后 `git diff` 干净、`moon test --target all`（debug 与 release），另有四个独立作业：构建并运行示例、覆盖率门槛、真实 shell 比对（Ubuntu 上 bash/dash/zsh/ksh/mksh + pwsh 7）、cmd.exe 验证（Windows 上真实 cmd / Windows PowerShell 5.1 / pwsh 7 / Git Bash）；tag `v*` 也会触发 CI。
 
 ## 项目结构
 
@@ -227,27 +249,34 @@ CI（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）在三个操作系
 .
 ├── moon.mod                     # 模块清单（名称、版本、许可证、关键字）
 ├── moon.pkg                     # 库包（零依赖；测试包用 quickcheck）
-├── shell.mbt                    # Shell 方言枚举与分发
-├── quoting.mbt                  # 三种方言的引用/转义规则
-├── splitting.mbt                # POSIX 命令行切分与结构化错误
-├── command.mbt                  # Command 构造器
+├── shell.mbt                    # Shell 枚举、解析与 join/join_args/try_join 入口
+├── quoting.mbt                  # 三种方言的单值引用/转义规则
+├── render.mbt                   # 命令渲染层：程序位、重定向、批处理、
+│                                # PowerShell 原生 argv、raw CreateProcess、RenderError
+├── splitting.mbt                # POSIX 简单命令切分与结构化错误
+├── command.mbt                  # Command 数据与不可变构造器（字段私有）
 ├── *_test.mbt                   # 行为测试、属性测试、真实 shell 验证表
-├── cmd/main/                    # 可运行的命令行工具（示例 + 工具）
+├── cmd/main/                    # 可运行的命令行工具（split/quote/join/render）
 ├── examples/                    # 最小可运行示例（moon run examples）
 ├── scripts/verify_against_shell.py
-├── verified_cases_test.mbt      # 由上面的脚本生成，请勿手改
+├── scripts/verify_posix_shells.py
+├── scripts/verify_cmd_argv.py
+├── scripts/verify_render_argv.py
+├── verified_cases_test.mbt      # 由 verify_against_shell.py 生成，请勿手改
 └── .github/workflows/ci.yml
 ```
 
 ## 设计与边界
 
 - **为什么 split 只做 POSIX**：`cmd.exe` 与 PowerShell 的命令行并不存在一个"与程序无关"的统一切分规则（前者取决于目标程序如何解析 `argv`，后者是完整的脚本语言）。因此本项目对这两者只提供**引用**，不提供伪精确的切分。
-- **split 只解析简单命令**：未引用的 `;`、`&`、`|`、`<`、`>`、`(`、`)` 返回 `UnsupportedOperator`；管道、重定向、命令列表、子 shell 不在返回 `Array[String]` 的模型内。`split` 不展开 `$VAR`、`$(cmd)`、反引号，也不做 glob；它只负责简单命令的词法层。
-- **`%VAR%` 与 `!VAR!`**：cmd.exe 在把参数交给程序之前就展开了 `%NAME%`（延迟展开下还有 `!NAME!`），这与引号无关，甚至可能把元字符带进命令。除不含 `%NAME%`/`!NAME!` 形式的输入外，`quote_cmd` 只保证"一个参数能被目标程序原样收到"；若需要字面量 `%`，请在批处理层自行写成 `%%`，或由调用方拒绝/预处理这类输入。PowerShell 的 `--%` 停止解析模式也有同类 `%VAR%` 展开。
-- **NUL（U+0000）前置条件**：任何 OS argv 与 shell 命令行都不能携带 NUL 字节；`quote_*`/`split` 不会转义或拒绝它，含 NUL 的输入无法经 shell 往返。调用方必须在传入库之前拒绝含 U+0000 的值。
-- **PowerShell 5.1 原生可执行文件**：`quote_powershell`/`Shell::PowerShell`/`Command::render(PowerShell)` 保证的是 PowerShell 语言层字面量（函数、cmdlet、脚本参数）。Windows PowerShell 5.1 在向原生 `.exe` 传参时会经过 legacy marshaling：空参数可能被丢弃，内嵌 `"`、尾部 `\`、`--%` 等可能被改写或拆分。需要精确原生 argv 时，请使用 PowerShell 7.3+ 的标准参数传递，或由调用方做版本适配；不要把这层限制归因于单引号本身。
-- **程序位与 shell 内建/别名**：`Command::render` 处理保留字、赋值词、cmd 语法字以及 PowerShell 关键字/数字表达式，但 shell 内建命令与别名仍会优先于同名外部程序；需要强制某个外部可执行文件时请传入绝对路径（POSIX 也可加 `command` 前缀）。
-- **错误而非静默修复**：未闭合引号、结尾反斜杠、未引用的 shell 运算符都返回带位置的错误，避免"看起来跑通了"的隐性错误。
+- **split 只做词法层**：未引用的 `;`、`&`、`|`、`<`、`>`、`(`、`)` 返回 `UnsupportedOperator`；管道、重定向、命令列表、子 shell 不在返回 `Array[String]` 的模型内。它也不展开 `$VAR`、`$(cmd)`、反引号、不做 glob，不识别保留字/复合命令，因此不是"安全简单命令"验证器。CRLF 换行/续行是 Windows 兼容扩展，严格 POSIX shell 把 CR 当普通字符。
+- **NUL（U+0000）**：`split`/`split_with` 以 `NulByte` 拒绝 NUL；`Command::try_render`（通过 `redirect`/`native`/`batch` 可选参数统一覆盖重定向、PowerShell 原生与批处理模式）与 `Shell::try_join` 以 `RenderError::{NulInProgram, NulInArgument, NulInPath}` 拒绝 NUL。`quote_*` 仍是纯词法变换，不检查 OS argv 可表示性；任何 OS 命令行都不可携带 NUL。
+- **cmd `%VAR%` / `!VAR!` 与批处理**：`cmd.exe /c` 会在引号内也展开 `%NAME%` 与延迟展开下的 `!NAME!`，`quote_cmd` 不做该层转义。`quote_cmd_batch`/`Command::render_cmd_batch` 把所有 `%` 双写以适配直接写入 `.bat`/`.cmd`；含 `!` 的值要求 `setlocal DisableDelayedExpansion`。`.bat` 内用 `%*`/`%1` 转发参数会二次解析，任何引用器都难以保证 `"`+元字符组合原样到达，调用方应避免用 `%*` 转发不可信参数。
+- **PowerShell 语言层与原生命令**：`quote_powershell`、`Shell::PowerShell`、`Command::render(PowerShell)` 保证语言层字面量（函数、cmdlet、脚本参数），在 PS5.1 与 pwsh 7 均验证。原生 `.exe` 使用 `render_powershell_native`：PS7 `Windows`/`Standard` 走普通单引号参数；PS5.1/`Legacy` 走 stop-parsing + 双写引号的 MSVCRT 编码。残余平台边界：PS5.1 分支展开 `%VAR%`；PowerShell 7 原生调用吞掉**恰为 `--%`** 的单个参数；PS5.1 分支不涵盖 CR/LF 参数。命中这些边界时用 `render_create_process` / `render_create_process_args` 配合 `Start-Process -ArgumentList` 或 `ProcessStartInfo.Arguments`（会改变 PowerShell 管道/流语义）。
+- **PowerShell 重定向**：`*`/`?`/`[`/`]` 会触发 `Out-File -LiteralPath`；`[`/`]` 是合法 Windows 文件名字符，会写字面文件；`*`/`?` 在 Windows 非法，运行时 fail-closed 报错且不覆盖邻居文件。
+- **程序位与 shell 内建/别名**：`Shell::join(argv)` 与 `Command::render` 使用同一个渲染器处理 POSIX 保留字/赋值词、cmd 语法字/前导 `@`、PowerShell 关键字/数字表达式；但 shell 内建命令与别名仍会优先于同名外部程序，需要强制某个外部可执行文件时请传入绝对路径（POSIX 也可加 `command` 前缀）。`Shell::join_args` 仅拼参数片段。
+- **Command 封装**：`Command` 字段私有，`arg`/`args` 复制 argv，`argv()` 返回副本；涉及 NUL 的可失败路径使用 `try_render` / `try_join`。
+- **错误而非静默修复**：未闭合引号、结尾反斜杠、未引用的 shell 运算符、NUL 都返回带位置/类别的错误，避免"看起来跑通了"的隐性错误。
 
 ## 从源码构建
 
@@ -260,7 +289,7 @@ moon test --target all
 moon run examples
 ```
 
-需要 MoonBit 工具链（`moonc` 版本 ≥ 0.10.16；本仓库在 `moon 0.1.20261207` / `moonc v1.0.0-rc2` 上验证）。
+需要 MoonBit 工具链（本仓库在 `moon 0.1.20261207` / `moonc v1.0.0-rc2` 上验证；更早版本未做兼容矩阵测试）。
 
 > Windows 提示：若仓库路径包含非 ASCII 字符（例如中文目录），native 后端调用 C 编译器时可能因路径编码失败；把仓库放在纯 ASCII 路径下即可，wasm/js 后端不受影响。
 
