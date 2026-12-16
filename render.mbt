@@ -11,6 +11,11 @@ pub(all) enum RenderError {
   NulInArgument(Int32)
   /// The redirection target contains U+0000.
   NulInPath
+  /// A batch file cannot represent U+001A (Ctrl-Z) safely.
+  BatchControlCharacter
+  /// The input belongs to a documented PowerShell native-argument platform
+  /// boundary (`%VAR%`, CR/LF, U+2018..U+201E or a literal `--%`).
+  PowerShellNativeUnsupported
 }
 
 ///|
@@ -20,6 +25,9 @@ pub fn RenderError::describe(self : RenderError) -> String {
     NulInProgram => "NUL in program name"
     NulInArgument(index) => "NUL in argument \{index}"
     NulInPath => "NUL in redirect path"
+    BatchControlCharacter => "U+001A is not representable in a batch file"
+    PowerShellNativeUnsupported =>
+      "input is outside the PowerShell native portability boundary; use render_create_process for exact argv"
   }
 }
 
@@ -27,6 +35,51 @@ pub fn RenderError::describe(self : RenderError) -> String {
 fn contains_nul(value : String) -> Bool {
   for c in value {
     if c.to_int() == 0 {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn contains_batch_control_character(value : String) -> Bool {
+  for c in value {
+    if c.to_int() == 0x1A {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn contains_powershell_smart_quote(value : String) -> Bool {
+  for c in value {
+    let code = c.to_int()
+    if code >= 0x2018 && code <= 0x201E {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn contains_pipe(value : String) -> Bool {
+  for c in value {
+    if c == '|' {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn is_powershell_native_unsupported_arg(value : String) -> Bool {
+  if value == "--%" {
+    return true
+  }
+  for c in value {
+    let code = c.to_int()
+    if c == '%' || c == '\n' || c == '\r' || (code >= 0x2018 && code <= 0x201E) {
       return true
     }
   }
@@ -109,6 +162,11 @@ fn is_posix_reserved_word(program : String) -> Bool {
 /// ordinary command names when unquoted.
 fn is_posix_command_word(program : String) -> Bool {
   if is_posix_reserved_word(program) {
+    return true
+  }
+  let chars = program.to_array()
+  if chars.length() > 0 && chars[0] == '%' {
+    // zsh resolves a leading `%x` as a job specification at command position.
     return true
   }
   for c in program {
@@ -226,16 +284,16 @@ fn append_output_redirect(
 }
 
 ///|
-/// Encode one argument for the Windows PowerShell 5.1 / Legacy stop-parsing
-/// branch.
+/// Encode one argument for a pipe-containing Windows PowerShell 5.1 / Legacy
+/// stop-parsing command.
 ///
-/// Every argument is wrapped in double quotes and literal quotes are encoded
-/// as two adjacent quotes (which the CRT and CommandLineToArgvW both accept),
-/// with backslash runs doubled before a quote or the closing quote. This keeps
-/// every `|` inside PowerShell's naive quote state and leaves an even number
-/// of quote characters per argument, so earlier quoted arguments cannot make
-/// a later `|` look like a pipeline.
-fn quote_powershell_legacy_arg(value : String) -> String {
+/// Every argument is wrapped in double quotes and ASCII literal quotes are
+/// encoded as two adjacent quotes, with backslash runs doubled before a quote
+/// or the closing quote. This is safe for CRT/UCRT parsers and keeps `|`
+/// inside PowerShell's naive quote state, but CommandLineToArgvW parses
+/// adjacent quotes differently across arguments; use `render_create_process`
+/// for CommandLineToArgvW targets that need exact argv with pipes and quotes.
+fn quote_powershell_legacy_pipe_arg(value : String) -> String {
   let buf = StringBuilder()
   buf.write_char('"')
   let mut backslashes = 0
@@ -267,13 +325,16 @@ fn quote_powershell_legacy_arg(value : String) -> String {
 ///
 /// Windows PowerShell 5.1 / PowerShell 7 `Legacy` drops empty arguments and
 /// mishandles quotes, so that branch uses stop-parsing mode with CRT-encoded
-/// arguments. PowerShell 7 `Windows`/`Standard` uses single-quoted literals.
+/// arguments. PowerShell 7.3+ `Windows`/`Standard` uses single-quoted literals.
 ///
 /// Platform limitations that no single command line can remove: `%VAR%`
-/// expands in the 5.1 stop-parsing branch; a literal argument equal to `--%`
-/// is consumed by PowerShell's native command processor in PowerShell 7; and
-/// newline/CR arguments hit PowerShell's line parser. For exact raw Windows
-/// command lines use `render_create_process` with a raw process API such as
+/// expands in the legacy stop-parsing branch; a literal argument equal to
+/// `--%` is consumed by PowerShell's native command processor in PowerShell 7;
+/// newline/CR arguments hit the legacy line parser; and U+2018..U+201E are
+/// quote delimiters to PowerShell, so arguments containing them fall back to
+/// language-level single-quoted literals (exact on PS7, safe but subject to
+/// legacy marshaling limits on PS5.1). For exact raw Windows command
+/// lines use `render_create_process` with a raw process API such as
 /// `Start-Process -ArgumentList` or `ProcessStartInfo.Arguments`.
 fn render_powershell_native_command(
   program : String,
@@ -283,11 +344,28 @@ fn render_powershell_native_command(
   if args.length() == 0 {
     return "& \{program_literal}"
   }
+  let mut has_legacy_pipe = false
+  for arg in args {
+    if contains_powershell_smart_quote(arg) {
+      // PowerShell treats U+2018..U+201E as single/double quote delimiters
+      // after `--%`. Single-quoted language-level literals are safe.
+      return render_command_parts(PowerShell, program, args)
+    }
+    if contains_pipe(arg) {
+      has_legacy_pipe = true
+    }
+  }
   let ps7_args : Array[String] = []
   let raw_args : Array[String] = []
   for arg in args {
     ps7_args.push(quote_powershell(arg))
-    raw_args.push(quote_powershell_legacy_arg(arg))
+    if has_legacy_pipe {
+      raw_args.push(quote_powershell_legacy_pipe_arg(arg))
+    } else {
+      // No PowerShell pipeline character in the command: standard MSVCRT
+      // quoting works for both CRT and CommandLineToArgvW targets.
+      raw_args.push(quote_create_process(arg))
+    }
   }
   let ps7_joined = ps7_args.join(" ")
   let raw_joined = raw_args.join(" ")
@@ -368,8 +446,26 @@ pub fn Command::render_create_process(self : Command) -> String {
 /// Every `%` in the program, arguments and redirect path is doubled so batch
 /// percent expansion yields the original value. Use
 /// `setlocal DisableDelayedExpansion` in the batch file if any value contains
-/// `!`.
+/// `!`. U+001A (Ctrl-Z) is a line/command separator in batch files and is not
+/// representable safely; this unchecked renderer returns a harmless `rem`
+/// line when it encounters U+001A. Use `try_render(shell=Cmd, batch=true)` to
+/// detect the condition as `RenderError::BatchControlCharacter`.
 pub fn Command::render_cmd_batch(self : Command, redirect? : String) -> String {
+  if contains_batch_control_character(self.program) {
+    return "rem shellwords: U+001A is not valid in a batch file"
+  }
+  for arg in self.args {
+    if contains_batch_control_character(arg) {
+      return "rem shellwords: U+001A is not valid in a batch file"
+    }
+  }
+  match redirect {
+    Some(path) =>
+      if contains_batch_control_character(path) {
+        return "rem shellwords: U+001A is not valid in a batch file"
+      }
+    None => ()
+  }
   let parts : Array[String] = [
     double_percent_signs(render_program(Cmd, self.program)),
   ]
@@ -387,9 +483,13 @@ pub fn Command::render_cmd_batch(self : Command, redirect? : String) -> String {
 /// Render one PowerShell native-executable invocation, optionally redirecting
 /// output to `redirect`.
 ///
-/// Use this for native `.exe` programs when exact argv must survive both
-/// Windows PowerShell 5.1 and PowerShell 7+. For cmdlets, functions and
-/// scripts use `render(Shell::PowerShell)` instead.
+/// Use this for native `.exe` programs across Windows PowerShell 5.1 and
+/// PowerShell 7+. Arguments with `|` use the CRT-compatible legacy encoding;
+/// arguments with U+2018..U+201E fall back to safe language-level literals
+/// (exact on PowerShell 7.3+). See `render_powershell_native_command` for the
+/// platform limits and use `try_render(..., native=true)` to detect the
+/// non-portable boundary, or `render_create_process` for exact raw argv. For
+/// cmdlets, functions and scripts use `render(Shell::PowerShell)` instead.
 pub fn Command::render_powershell_native(
   self : Command,
   redirect? : String,
@@ -402,8 +502,8 @@ pub fn Command::render_powershell_native(
 }
 
 ///|
-/// Checked rendering API: reject U+0000 before producing a command line that
-/// no operating system could execute.
+/// Checked rendering API: rejects U+0000, batch U+001A, and inputs outside the
+/// PowerShell native portability contract before producing a command line.
 ///
 /// `native` applies only when `shell` is `Shell::PowerShell`; when true it
 /// selects the cross-version native-executable renderer. `batch` applies only
@@ -444,6 +544,33 @@ pub fn Command::try_render(
   let redirect_value = match redirect_path {
     Some(path) => Some(path)
     None => None
+  }
+  if use_native && shell == PowerShell {
+    if self.program == "--%" {
+      return Err(PowerShellNativeUnsupported)
+    }
+    for arg in self.args {
+      if is_powershell_native_unsupported_arg(arg) {
+        return Err(PowerShellNativeUnsupported)
+      }
+    }
+  }
+  if use_batch && shell == Cmd {
+    if contains_batch_control_character(self.program) {
+      return Err(BatchControlCharacter)
+    }
+    for arg in self.args {
+      if contains_batch_control_character(arg) {
+        return Err(BatchControlCharacter)
+      }
+    }
+    match redirect_value {
+      Some(path) =>
+        if contains_batch_control_character(path) {
+          return Err(BatchControlCharacter)
+        }
+      None => ()
+    }
   }
   let result = if use_batch && shell == Cmd {
     match redirect_value {

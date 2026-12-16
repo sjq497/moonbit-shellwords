@@ -25,9 +25,19 @@ import subprocess
 import sys
 import tempfile
 
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from verify_against_shell import CORPUS, run_cli  # noqa: E402
 from verify_posix_shells import candidate_shells, shell_environment  # noqa: E402
+
+
+def run_cli_raw(args: list[str]) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["moon", "run", "cmd/main", "--", *args],
+        cwd=ROOT,
+        capture_output=True,
+        timeout=120,
+    )
 
 
 def render_with_cli(
@@ -128,6 +138,19 @@ def run_cmd(line: str, cwd: str, env: dict[str, str]) -> subprocess.CompletedPro
         os.unlink(path)
 
 
+def run_cmd_direct(
+    line: str, cwd: str, env: dict[str, str]
+) -> subprocess.CompletedProcess:
+    command_line = 'cmd.exe /d /c "' + line + '"'
+    return subprocess.run(
+        command_line,
+        capture_output=True,
+        cwd=cwd,
+        env=env,
+        timeout=120,
+    )
+
+
 def write_dump(directory: str) -> str:
     path = os.path.join(directory, "dump.py")
     with open(path, "w", encoding="utf-8", newline="\n") as handle:
@@ -201,7 +224,7 @@ def main() -> int:
         if os.name == "nt":
             command = [sys.executable, dump, *values]
             rendered = render_with_cli("cmd", command)
-            completed = run_cmd(rendered, work, os.environ.copy())
+            completed = run_cmd_direct(rendered, work, os.environ.copy())
             check_json_stdout("render cmd via cmd.exe", completed, values)
 
             # 2b. Batch-file renderer: percent signs and `!` with delayed
@@ -285,16 +308,88 @@ def main() -> int:
                     print(f"OK   [render powershell language via {label}]")
 
         # 4. Command::render_powershell_native on PS5.1 and pwsh 7+.
-        native_line = render_with_cli("powershell", [sys.executable, dump, *values], native=True)
+        #    Smart quotes are outside the native portability contract (checked
+        #    render and CLI reject them), so exclude them here.
+        smart_quote_chars = "\u2018\u2019\u201a\u201b\u201c\u201d\u201e"
+        native_values = [
+            value
+            for value in values
+            if not any(char in value for char in smart_quote_chars)
+        ]
+        # First the pipe-free subset (standard CRT encoding in the legacy
+        # branch), then the full set including pipes (doubled-quote branch).
+        standard_values = [value for value in native_values if "|" not in value]
+        if standard_values:
+            standard_line = render_with_cli(
+                "powershell", [sys.executable, dump, *standard_values], native=True
+            )
+            for label, ps_exe in powershells:
+                completed = run_ps(
+                    ps_exe, standard_line + "\n", os.environ.copy()
+                )
+                check_json_stdout(
+                    f"render powershell native standard via {label}",
+                    completed,
+                    standard_values,
+                )
+        native_line = render_with_cli("powershell", [sys.executable, dump, *native_values], native=True)
         for label, ps_exe in powershells:
             completed = run_ps(ps_exe, native_line + "\n", os.environ.copy())
-            check_json_stdout(f"render powershell native via {label}", completed, values)
+            check_json_stdout(f"render powershell native via {label}", completed, native_values)
+
+        # 4b. Checked CLI rendering rejects known injection boundaries.
+        if os.name == "nt":
+            ctrlz_payload = " A\x1aecho PWNED"
+            rejected = run_cli_raw(
+                [
+                    "render",
+                    "--shell",
+                    "cmd",
+                    "--batch",
+                    "--",
+                    sys.executable,
+                    dump,
+                    ctrlz_payload,
+                ]
+            )
+            if rejected.returncode == 0:
+                fail(
+                    "batch Ctrl-Z rejection",
+                    "CLI accepted U+001A in batch mode",
+                )
+            else:
+                print("OK   [batch Ctrl-Z rejection]")
+        smart_payload = 'a\u201c| cmd /c echo PWNED #\u201c'
+        rejected = run_cli_raw(
+            [
+                "render",
+                "--shell",
+                "powershell",
+                "--native",
+                "--",
+                sys.executable,
+                dump,
+                smart_payload,
+            ]
+        )
+        if rejected.returncode == 0:
+            fail(
+                "PowerShell smart-quote rejection",
+                "CLI accepted U+201C in native mode",
+            )
+        else:
+            print("OK   [PowerShell smart-quote rejection]")
 
         # 5. Program-position tests with fake programs in an isolated directory.
         fake_bin = os.path.join(work, "fakebin")
         os.makedirs(fake_bin, exist_ok=True)
         if posix_shells:
-            for name, marker in [("if", "PROGRAM_IF"), ("repeat", "PROGRAM_REPEAT"), ("A=1", "PROGRAM_EQ")]:
+            for name, marker in [
+                ("if", "PROGRAM_IF"),
+                ("repeat", "PROGRAM_REPEAT"),
+                ("A=1", "PROGRAM_EQ"),
+                ("%x", "PROGRAM_PCT"),
+            ]:
                 path = os.path.join(fake_bin, name)
                 with open(path, "w", encoding="utf-8", newline="\n") as handle:
                     handle.write(f'#!/bin/sh\nprintf "{marker}:%s" "$1"\n')
@@ -316,6 +411,34 @@ def main() -> int:
                         fail(f"program position {program} via {os.path.basename(shell)}", f"rendered={rendered!r} stdout={completed.stdout!r} stderr={completed.stderr[:200]!r}")
                     else:
                         print(f"OK   [program position {program} via {os.path.basename(shell)}]")
+            # zsh treats a leading `%` as a job specification; dash/ksh/mksh
+            # can execute the quoted external program. bash>=5.2's own `%`
+            # builtin shadows it even when quoted (documented builtin boundary).
+            pct_shells = [
+                shell
+                for shell in posix_shells
+                if os.path.splitext(os.path.basename(shell).lower())[0]
+                in {"zsh", "dash", "ksh", "mksh"}
+            ]
+            if pct_shells:
+                rendered = render_with_cli("posix", ["%x", "ARG"])
+                for shell in pct_shells:
+                    env = shell_environment(shell, posix_shells)
+                    env["PATH"] = fake_bin + os.pathsep + env.get("PATH", "")
+                    completed = run_posix(shell, rendered, env, work)
+                    if (
+                        completed.returncode != 0
+                        or completed.stdout.decode("utf-8", "replace")
+                        != "PROGRAM_PCT:ARG"
+                    ):
+                        fail(
+                            f"program position %x via {os.path.basename(shell)}",
+                            f"rendered={rendered!r} stdout={completed.stdout!r} stderr={completed.stderr[:200]!r}",
+                        )
+                    else:
+                        print(
+                            f"OK   [program position %x via {os.path.basename(shell)}]"
+                        )
         if os.name == "nt":
             for name, marker, program in [("if.cmd", "PROGRAM_CMD_IF", "if"), ("@foo.cmd", "PROGRAM_ATFOO", "@foo")]:
                 with open(os.path.join(fake_bin, name), "w", encoding="ascii", newline="\r\n") as handle:

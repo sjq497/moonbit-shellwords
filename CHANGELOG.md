@@ -4,6 +4,49 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - 2026-12-17
+
+### Security
+
+- Fixed command injection in the PowerShell 5.1 / Legacy native renderer:
+  U+2018..U+201E are quote delimiters to PowerShell, so arguments containing
+  them now use the safe language-level single-quoted renderer instead of the
+  `--%` stop-parsing branch. The checked API reports them as
+  `RenderError::PowerShellNativeUnsupported`; no raw stop-parsing command is
+  emitted for these inputs.
+- Fixed command injection in batch rendering: U+001A (Ctrl-Z) is a line and
+  command separator in `.bat`/`.cmd` files even inside quotes or caret
+  escapes. `Command::try_render(Cmd, batch=true)` now returns
+  `RenderError::BatchControlCharacter` for U+001A in the program, arguments or
+  redirect path; unchecked `quote_cmd_batch` strips U+001A and
+  `render_cmd_batch` returns a harmless `rem` line.
+
+### Fixed
+
+- PowerShell legacy native rendering now uses standard MSVCRT argument
+  encoding (`quote_create_process`) when no argument contains `|`, which
+  round-trips both CRT and `CommandLineToArgvW` targets; arguments with
+  U+2018..U+201E fall back to language-level single-quoted literals (safe in
+  every version, exact on PowerShell 7.3+, subject to legacy marshaling limits
+  on PS5.1). Pipe-containing commands keep the doubled-quote encoder (CRT/UCRT
+  safe; `CommandLineToArgvW` may merge arguments when ASCII quotes are also
+  present; documented, use raw CreateProcess for exact argv).
+- POSIX program position now quotes a leading `%`, preventing zsh job
+  specification expansion. bash >= 5.2's own `%` builtin remains a documented
+  builtin boundary.
+- CLI argv extraction now skips Node's runtime and script path on the JS
+  target; `moon run --target js cmd/main -- ...` works like wasm/native.
+  CLI `render` uses checked rendering and reports unsupported batch Ctrl-Z or
+  PowerShell native boundary inputs on stderr with a non-zero exit code.
+
+### Verification
+
+- `verify_render_argv.py` now tests pipe-free legacy PowerShell encoding
+  separately from the pipe-containing path, exercises `cmd.exe /c` directly
+  (not through a `.bat`), checks CLI rejection of batch U+001A and PowerShell
+  smart quotes, and tests a leading-`%` fake program on dash/zsh/ksh/mksh.
+- CI example job adds a JS-target CLI smoke test.
+
 ## [0.2.1] - 2026-12-17
 
 ### Fixed

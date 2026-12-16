@@ -2,7 +2,7 @@
 // See https://docs.moonbitlang.com/en/latest/toolchain/moon/module.html
 name = "sjq497/shellwords"
 
-version = "0.2.1"
+version = "0.2.2"
 
 readme = "README.md"
 

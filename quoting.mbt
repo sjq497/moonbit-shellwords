@@ -360,6 +360,19 @@ fn double_percent_signs(value : String) -> String {
 }
 
 ///|
+/// Drop U+001A (Ctrl-Z), which is a line/command separator in batch files and
+/// cannot be represented safely even inside quotes or caret escapes.
+fn strip_batch_control_characters(value : String) -> String {
+  let buf = StringBuilder()
+  for c in value {
+    if c.to_int() != 0x1A {
+      buf.write_char(c)
+    }
+  }
+  buf.to_string()
+}
+
+///|
 /// Quote one argument for a Windows `.bat`/`.cmd` batch file.
 ///
 /// Batch files expand `%` (including positional forms such as `%1` and `%*`)
@@ -367,10 +380,14 @@ fn double_percent_signs(value : String) -> String {
 /// doubles every `%`. Run the generated batch fragment with delayed expansion
 /// disabled (`setlocal DisableDelayedExpansion`) when values may contain `!`.
 ///
+/// U+001A (Ctrl-Z) is stripped by this unchecked helper because a batch file
+/// cannot carry it safely; use `Command::try_render(shell=Cmd, batch=true)` to
+/// detect it as `RenderError::BatchControlCharacter`.
+///
 /// This is argument-position quoting; use `Command::render_cmd_batch` for a
 /// whole batch command line.
 pub fn quote_cmd_batch(value : String) -> String {
-  double_percent_signs(quote_cmd(value))
+  double_percent_signs(quote_cmd(strip_batch_control_characters(value)))
 }
 
 ///|

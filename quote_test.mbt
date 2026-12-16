@@ -129,6 +129,8 @@ test "quote_cmd_batch: percent signs are doubled for batch files" {
   assert_eq(@shellwords.quote_cmd_batch("A&B%1"), "\"A&B%%1\"")
   // Delayed expansion must be disabled by the batch file for literal `!`.
   assert_eq(@shellwords.quote_cmd_batch("!x"), "!x")
+  // Ctrl-Z is stripped by the unchecked batch helper; try_render reports it.
+  assert_eq(@shellwords.quote_cmd_batch("a\u{1a}b"), "ab")
 }
 
 ///|

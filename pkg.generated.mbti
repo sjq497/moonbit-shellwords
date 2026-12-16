@@ -55,6 +55,8 @@ pub(all) enum RenderError {
   NulInProgram
   NulInArgument(Int32)
   NulInPath
+  BatchControlCharacter
+  PowerShellNativeUnsupported
 }
 pub fn RenderError::describe(Self) -> String
 

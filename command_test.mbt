@@ -177,6 +177,11 @@ test "command: program position handles reserved and assignment words" {
     @shellwords.Command::new("@foo").arg("ARG").render(@shellwords.Shell::Cmd),
     "\"@foo\" ARG",
   )
+  // A leading `%` is a zsh job specification in command position.
+  assert_eq(
+    @shellwords.Command::new("%x").arg("ARG").render(@shellwords.Shell::Posix),
+    "'%x' ARG",
+  )
 }
 
 ///|
@@ -309,6 +314,73 @@ test "command: checked rendering rejects NUL" {
     ),
     Ok(native_cmd.render_powershell_native()),
   )
+  // Batch Ctrl-Z and PowerShell native portability boundaries are reported
+  // by the checked API.
+  let ctrlz_arg = @shellwords.Command::new("python").arg("a\u{1a}b")
+  assert_eq(
+    ctrlz_arg.try_render(@shellwords.Shell::Cmd, batch=true),
+    Err(@shellwords.BatchControlCharacter),
+  )
+  assert_eq(
+    @shellwords.Command::new("a\u{1a}b").try_render(
+      @shellwords.Shell::Cmd,
+      batch=true,
+    ),
+    Err(@shellwords.BatchControlCharacter),
+  )
+  assert_eq(
+    @shellwords.Command::new("python").try_render(
+      @shellwords.Shell::Cmd,
+      batch=true,
+      redirect="out\u{1a}.txt",
+    ),
+    Err(@shellwords.BatchControlCharacter),
+  )
+  assert_eq(
+    @shellwords.Command::new("python")
+    .arg("a\u{201c}b")
+    .try_render(@shellwords.Shell::PowerShell, native=true),
+    Err(@shellwords.PowerShellNativeUnsupported),
+  )
+  assert_eq(
+    @shellwords.Command::new("python")
+    .arg("a\u{2019}b")
+    .try_render(@shellwords.Shell::PowerShell, native=true),
+    Err(@shellwords.PowerShellNativeUnsupported),
+  )
+  assert_eq(
+    @shellwords.Command::new("python")
+    .arg("a%b")
+    .try_render(@shellwords.Shell::PowerShell, native=true),
+    Err(@shellwords.PowerShellNativeUnsupported),
+  )
+  assert_eq(
+    @shellwords.Command::new("python")
+    .arg("a\nb")
+    .try_render(@shellwords.Shell::PowerShell, native=true),
+    Err(@shellwords.PowerShellNativeUnsupported),
+  )
+  assert_eq(
+    @shellwords.Command::new("python")
+    .arg("--%")
+    .try_render(@shellwords.Shell::PowerShell, native=true),
+    Err(@shellwords.PowerShellNativeUnsupported),
+  )
+  assert_eq(
+    @shellwords.Command::new("--%").try_render(
+      @shellwords.Shell::PowerShell,
+      native=true,
+    ),
+    Err(@shellwords.PowerShellNativeUnsupported),
+  )
+  assert_eq(
+    @shellwords.RenderError::BatchControlCharacter.describe(),
+    "U+001A is not representable in a batch file",
+  )
+  assert_eq(
+    @shellwords.RenderError::PowerShellNativeUnsupported.describe(),
+    "input is outside the PowerShell native portability boundary; use render_create_process for exact argv",
+  )
 }
 
 ///|
@@ -346,6 +418,22 @@ test "command: batch rendering doubles percent signs" {
     .arg("a%b")
     .try_render(@shellwords.Shell::Cmd, batch=true, redirect="out%1.txt"),
     Ok("python a%%b > out%%1.txt"),
+  )
+  // Ctrl-Z is a batch line separator; the unchecked renderer fails closed.
+  let ctrlz_comment = "rem shellwords: U+001A is not valid in a batch file"
+  assert_eq(
+    @shellwords.Command::new("python").arg("a\u{1a}b").render_cmd_batch(),
+    ctrlz_comment,
+  )
+  assert_eq(
+    @shellwords.Command::new("a\u{1a}b").render_cmd_batch(),
+    ctrlz_comment,
+  )
+  assert_eq(
+    @shellwords.Command::new("python").render_cmd_batch(
+      redirect="out\u{1a}.txt",
+    ),
+    ctrlz_comment,
   )
 }
 
@@ -393,11 +481,27 @@ test "command: PowerShell native renderer covers PS5 and PS7 branches" {
     "& ''python'' --% \"a\"\"b|c\"" +
     "' } }"
   assert_eq(piped.render_powershell_native(), expected)
-  // Exercise backslash runs before a quote and at the end of the value; the
-  // exact argv is checked against real PowerShell in verify_render_argv.py.
-  let with_backslashes = @shellwords.Command::new("python")
-    .arg("a\\")
-    .arg("a\\\"b")
+  // Pipe-containing args use doubled-quote escaping (CRT/UCRT safe); cover
+  // backslash runs before a quote and at the end of the value.
+  let pipe_backslashes = @shellwords.Command::new("python")
+    .arg("a\\\"b|c")
+    .arg("tail|c\\")
     .render_powershell_native()
-  assert_eq(with_backslashes.contains("\"\""), true)
+  assert_eq(pipe_backslashes.contains("\"\""), true)
+  // Smart quotes are PowerShell delimiters; fall back to language-level
+  // single-quoted literals for safety.
+  let smart = @shellwords.Command::new("python").arg("a\u{201c}| b\u{201d}")
+  assert_eq(
+    smart.render_powershell_native(),
+    smart.render(@shellwords.Shell::PowerShell),
+  )
+  let smart_single = @shellwords.Command::new("python").arg("a\u{2019}|b")
+  assert_eq(
+    smart_single.render_powershell_native(),
+    smart_single.render(@shellwords.Shell::PowerShell),
+  )
+  // Commands without pipes use standard CRT escaping in the legacy branch,
+  // which is also compatible with CommandLineToArgvW targets.
+  let quoted = @shellwords.Command::new("python").arg("a\"b")
+  assert_eq(quoted.render_powershell_native().contains("a\\\"b"), true)
 }

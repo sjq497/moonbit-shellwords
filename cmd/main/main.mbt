@@ -221,23 +221,28 @@ fn render_values(
     None => @lib.Shell::Posix
   }
   let command = @lib.Command::new(values[0]).args(values[1:].to_owned())
-  let line = if batch {
-    match redirect {
-      Some(path) => command.render_cmd_batch(redirect=path)
-      None => command.render_cmd_batch()
-    }
-  } else if native {
-    match redirect {
-      Some(path) => command.render_powershell_native(redirect=path)
-      None => command.render_powershell_native()
-    }
-  } else {
-    match redirect {
-      Some(path) => command.render_redirect(chosen, path)
-      None => command.render(chosen)
-    }
+  let result = match redirect {
+    Some(path) =>
+      if batch {
+        command.try_render(chosen, batch=true, redirect=path)
+      } else if native {
+        command.try_render(chosen, native=true, redirect=path)
+      } else {
+        command.try_render(chosen, redirect=path)
+      }
+    None =>
+      if batch {
+        command.try_render(chosen, batch=true)
+      } else if native {
+        command.try_render(chosen, native=true)
+      } else {
+        command.try_render(chosen)
+      }
   }
-  println(line)
+  match result {
+    Ok(line) => println(line)
+    Err(error) => fail(error.describe())
+  }
 }
 
 ///|
@@ -490,7 +495,22 @@ fn run(args : Array[String]) -> Unit {
 }
 
 ///|
-fn main {
+#cfg(target="js")
+fn cli_args() -> Array[String] {
+  // Node's process.argv starts with the runtime executable and script path.
+  let argv = @env.args()
+  let args : Array[String] = []
+  let mut i = 2
+  while i < argv.length() {
+    args.push(argv[i])
+    i = i + 1
+  }
+  args
+}
+
+///|
+#cfg(not(target="js"))
+fn cli_args() -> Array[String] {
   let argv = @env.args()
   let args : Array[String] = []
   let mut i = 1
@@ -498,5 +518,10 @@ fn main {
     args.push(argv[i])
     i = i + 1
   }
-  run(args)
+  args
+}
+
+///|
+fn main {
+  run(cli_args())
 }

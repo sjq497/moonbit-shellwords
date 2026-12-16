@@ -71,6 +71,7 @@ jobs:
           moon run cmd/main -- join --shell posix git commit -m "a b"
           test "$(moon run cmd/main -- render --shell powershell -- if x)" = "& 'if' x"
           test "$(moon run cmd/main -- join --shell powershell -- if x)" = "& 'if' x"
+          test "$(moon run --target js cmd/main -- quote --all 'a b' | sed -n '1p')" = "posix: 'a b'"
           moon run cmd/main -- render --shell cmd --batch -- python -c "print('%PATH%')" | grep -F "%%PATH%%"
           if moon run cmd/main -- render --shell posix --native prog >/dev/null 2>&1; then exit 1; fi
 
