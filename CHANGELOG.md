@@ -4,6 +4,39 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-17
+
+### Fixed
+
+- `render_powershell_native` now selects the PowerShell 7.3+ argument-passing
+  branch only when the runtime is PowerShell 7.3+ and
+  `$PSNativeCommandArgumentPassing` is not `Legacy`. PowerShell 7.0–7.2 and
+  Windows PowerShell 5.1 use the stop-parsing branch; the condition
+  short-circuits before reading the preference variable on older runtimes.
+- `scripts/verify_render_argv.py` writes batch files with `chcp 65001 >nul`
+  before commands carrying CJK/Unicode arguments, so Windows runners using a
+  non-UTF-8 console code page decode the generated `.bat` correctly.
+- The shell-verification CI job installs and asserts `ksh` (and the other
+  expected shells) instead of silently testing whichever subset exists;
+  `verify_render_argv.py` prints an explicit SKIP line when no PowerShell
+  executable is found.
+- `.githooks/pre-commit` distinguishes a pre-existing dirty working tree from
+  formatting/interface changes made by the hook.
+- `verify_posix_shells.py` accepts `MSYS2_ROOT` when locating Windows shell
+  toolchains.
+
+### Documentation
+
+- Clarified `Command::try_render` native/batch precedence and added tests for
+  all shell/flag combinations. The CLI continues to reject invalid
+  combinations.
+- Added migration notes for private `Command` fields: use
+  `Command::argv()[1:]` for the old `.args` contents; listed `all_shells()` in
+  the README API table.
+- Noted the output changes for `quote_posix("=...")`, zsh reserved program
+  names and cmd `@` program names, and documented that PowerShell 7.0–7.2 use
+  the legacy native-argument branch.
+
 ## [0.2.0] - 2026-12-17
 
 ### Added
@@ -61,7 +94,12 @@ All notable changes to this project are documented here. The format follows
   word and adds the PowerShell call operator; use `Shell::join_args(args)` for
   the old argument-only concatenation. CLI `join` follows the new semantics.
 - **Breaking:** `Command { program, args }` fields are private; migrate to
-  `Command::new/arg/args`, `program()`, `argv()`, and `arg_count()`.
+  `Command::new/arg/args`, `program()`, `argv()`, and `arg_count()`. The old
+  `.args` array corresponds to `cmd.argv()[1:]`.
+- **Output changes:** `quote_posix`/`quote_posix_mixed` now quote a leading
+  `=`; POSIX program names `repeat`/`foreach`/`end`/`nocorrect` are quoted;
+  cmd program names starting with `@` are quoted; `Shell::join` is argv-aware
+  and PowerShell join output includes `& '<program>'`.
 - `split` now returns `NulByte` for NUL input (previously accepted); callers
   matching `SplitErrorKind` exhaustively need the new arm.
 - PowerShell native invocation remains separate from the language-level

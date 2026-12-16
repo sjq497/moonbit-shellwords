@@ -284,6 +284,31 @@ test "command: checked rendering rejects NUL" {
     @shellwords.Shell::Posix.try_join(["echo", "a\u{0}"]),
     Err(@shellwords.NulInArgument(0)),
   )
+  // `native` and `batch` act only on their matching shells; the checked API
+  // documents the precedence and the CLI rejects mismatched combinations.
+  assert_eq(ok.try_render(@shellwords.Shell::Cmd, native=true), Ok("moon test"))
+  assert_eq(
+    ok.try_render(@shellwords.Shell::PowerShell, batch=true),
+    Ok("& 'moon' test"),
+  )
+  let percent = @shellwords.Command::new("python").arg("a%b")
+  assert_eq(
+    percent.try_render(@shellwords.Shell::Cmd, native=true, batch=true),
+    Ok("python a%%b"),
+  )
+  assert_eq(
+    percent.try_render(@shellwords.Shell::Cmd, native=false, batch=false),
+    Ok("python a%b"),
+  )
+  let native_cmd = @shellwords.Command::new("python").arg("hello world")
+  assert_eq(
+    native_cmd.try_render(
+      @shellwords.Shell::PowerShell,
+      native=true,
+      batch=true,
+    ),
+    Ok(native_cmd.render_powershell_native()),
+  )
 }
 
 ///|
@@ -350,20 +375,20 @@ test "command: PowerShell native renderer covers PS5 and PS7 branches" {
   let native = @shellwords.Command::new("python").arg("hello world")
   assert_eq(
     native.render_powershell_native(),
-    "& { if ($PSVersionTable.PSVersion.Major -ge 7 -and $PSNativeCommandArgumentPassing -ne 'Legacy') { & 'python' 'hello world' } else { Invoke-Expression '& ''python'' --% \"hello world\"' } }",
+    "& { if ((($PSVersionTable.PSVersion.Major -gt 7) -or ($PSVersionTable.PSVersion.Major -eq 7 -and $PSVersionTable.PSVersion.Minor -ge 3)) -and $PSNativeCommandArgumentPassing -ne 'Legacy') { & 'python' 'hello world' } else { Invoke-Expression '& ''python'' --% \"hello world\"' } }",
   )
   assert_eq(
     native.render_powershell_native(redirect="out.txt"),
-    "& { if ($PSVersionTable.PSVersion.Major -ge 7 -and $PSNativeCommandArgumentPassing -ne 'Legacy') { & 'python' 'hello world' } else { Invoke-Expression '& ''python'' --% \"hello world\"' } } > out.txt",
+    "& { if ((($PSVersionTable.PSVersion.Major -gt 7) -or ($PSVersionTable.PSVersion.Major -eq 7 -and $PSVersionTable.PSVersion.Minor -ge 3)) -and $PSNativeCommandArgumentPassing -ne 'Legacy') { & 'python' 'hello world' } else { Invoke-Expression '& ''python'' --% \"hello world\"' } } > out.txt",
   )
   assert_eq(
     native.render_powershell_native(redirect="a[b].txt"),
-    "& { if ($PSVersionTable.PSVersion.Major -ge 7 -and $PSNativeCommandArgumentPassing -ne 'Legacy') { & 'python' 'hello world' } else { Invoke-Expression '& ''python'' --% \"hello world\"' } } | Out-File -LiteralPath 'a[b].txt'",
+    "& { if ((($PSVersionTable.PSVersion.Major -gt 7) -or ($PSVersionTable.PSVersion.Major -eq 7 -and $PSVersionTable.PSVersion.Minor -ge 3)) -and $PSNativeCommandArgumentPassing -ne 'Legacy') { & 'python' 'hello world' } else { Invoke-Expression '& ''python'' --% \"hello world\"' } } | Out-File -LiteralPath 'a[b].txt'",
   )
   // PS5 stop-parsing uses doubled quotes so `|` stays inside PowerShell's
   // naive quote state and every argument leaves an even quote parity.
   let piped = @shellwords.Command::new("python").arg("a\"b|c")
-  let expected = "& { if ($PSVersionTable.PSVersion.Major -ge 7 -and $PSNativeCommandArgumentPassing -ne 'Legacy') { " +
+  let expected = "& { if ((($PSVersionTable.PSVersion.Major -gt 7) -or ($PSVersionTable.PSVersion.Major -eq 7 -and $PSVersionTable.PSVersion.Minor -ge 3)) -and $PSNativeCommandArgumentPassing -ne 'Legacy') { " +
     "& 'python' 'a\"b|c' } else { Invoke-Expression '" +
     "& ''python'' --% \"a\"\"b|c\"" +
     "' } }"

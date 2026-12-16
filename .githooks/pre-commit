@@ -6,6 +6,10 @@
 
 set -e
 
+if ! git diff --quiet -- .; then
+  echo "working tree has unstaged changes; stage or stash them before committing" >&2
+  exit 1
+fi
 moon fmt
 moon info
 if ! git diff --quiet -- .; then

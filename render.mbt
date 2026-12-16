@@ -295,7 +295,7 @@ fn render_powershell_native_command(
   let raw_cmd = "& " + program_literal + " --% " + raw_joined
   let buf = StringBuilder()
   buf.write_string(
-    "& { if ($PSVersionTable.PSVersion.Major -ge 7 -and $PSNativeCommandArgumentPassing -ne 'Legacy') { ",
+    "& { if ((($PSVersionTable.PSVersion.Major -gt 7) -or ($PSVersionTable.PSVersion.Major -eq 7 -and $PSVersionTable.PSVersion.Minor -ge 3)) -and $PSNativeCommandArgumentPassing -ne 'Legacy') { ",
   )
   buf.write_string(ps7_cmd)
   buf.write_string(" } else { Invoke-Expression '")
@@ -405,11 +405,14 @@ pub fn Command::render_powershell_native(
 /// Checked rendering API: reject U+0000 before producing a command line that
 /// no operating system could execute.
 ///
-/// `native` is only meaningful for `Shell::PowerShell`; when true it selects
-/// the cross-version native-executable renderer. `batch` is only meaningful
-/// for `Shell::Cmd`; when true it selects batch-file percent escaping.
-/// `redirect` appends an output redirection using the same literal-path rules
-/// as `render_redirect`.
+/// `native` applies only when `shell` is `Shell::PowerShell`; when true it
+/// selects the cross-version native-executable renderer. `batch` applies only
+/// when `shell` is `Shell::Cmd`; when true it selects batch-file percent
+/// escaping. When both flags are true, Cmd selects batch and PowerShell
+/// selects native; other shells use their normal renderer. `redirect` appends
+/// an output redirection using the same literal-path rules as
+/// `render_redirect`. The CLI rejects combinations that mix these modes with
+/// unrelated shells.
 pub fn Command::try_render(
   self : Command,
   shell : Shell,

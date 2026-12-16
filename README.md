@@ -51,7 +51,7 @@ moon add sjq497/shellwords
 
 ```moonbit
 import {
-  "sjq497/shellwords@0.2.0",
+  "sjq497/shellwords@0.2.1",
 }
 ```
 
@@ -115,9 +115,9 @@ let quoted = @shellwords.quote_cmd("C:\\Program Files") // "C:\Program Files"
 | `quote_cmd_batch(String) -> String` | `.bat`/`.cmd` 参数引用；在 `quote_cmd` 基础上双写 `%` |
 | `quote_create_process(String) -> String` | 纯 `CreateProcess`/MSVCRT 参数引用（不经过 cmd.exe） |
 | `quote_powershell(String) -> String` | PowerShell 语言层单引号字面量（`'` 与 U+2018–U+201B 双写） |
-| `Shell::{Posix, Cmd, PowerShell}` | 方言分发：`quote`、`join(argv)`（含程序位）、`join_args(args)`、`try_join`、`name`、`parse` |
-| `Command::new(program).arg(...).args([...])` | 命令构造器，字段私有；`program()`、`arg_count()`、`argv()`、`render(shell)`、`render_redirect(shell, path)` |
-| `Command::try_render(shell, redirect?, native?, batch?)` | 可失败渲染：拒绝程序/参数/重定向路径中的 NUL；支持重定向、PowerShell 原生与 cmd 批处理模式 |
+| `Shell::{Posix, Cmd, PowerShell}` | 方言分发：`quote`、`join(argv)`（含程序位）、`join_args(args)`、`try_join`、`name`、`parse`；`all_shells()` 返回三种方言数组 |
+| `Command::new(program).arg(...).args([...])` | 命令构造器，字段私有；`program()`、`arg_count()`、`argv()`（旧 `.args` 字段迁移用 `argv()[1:]`）、`render(shell)`、`render_redirect(shell, path)` |
+| `Command::try_render(shell, redirect?, native?, batch?)` | 可失败渲染：拒绝程序/参数/重定向路径中的 NUL；`native` 仅对 PowerShell 生效，`batch` 仅对 Cmd 生效；两者同真时 Cmd 走 batch、PowerShell 走 native，其他 shell 走普通渲染（CLI 会拒绝非法组合） |
 | `Command::render_cmd_batch(redirect?)` | 生成直接写入 `.bat`/`.cmd` 的命令行（`%` 双写） |
 | `Command::render_powershell_native(redirect?)` | 兼容 Windows PowerShell 5.1 / PowerShell 7+ 原生 `.exe` 参数层的 PowerShell 命令 |
 | `Command::render_create_process()` / `render_create_process_args()` | 纯 MSVCRT raw Windows 命令行 / 仅参数字符串（可配合 `Start-Process`、`ProcessStartInfo.Arguments`） |
@@ -199,7 +199,7 @@ shellwords: unknown option: --nope (put data that starts with `-` after `--`)
 - 语言层：安全字符集之外一律单引号包裹；单引号内不做任何展开。除 ASCII `'` 外，PowerShell 也把 U+2018–U+201B（`‘’‚‛`）当作单引号定界符，这些字符与 `'` 一样同字符双写。
 - 参数类型：以 `-` 开头的值（参数名绑定）、整词 `.` / `..`（点源操作符）以及数字字面量形态（`123`、`.5`、`1e3`、`0x10`、`1kb` 等）同样加引号，避免绑定为开关或 Int32/Double 等非字符串类型。
 - 命令位：`Shell::join(argv)` 与 `Command::render(PowerShell)` 始终使用调用符与单引号程序名：`& 'moon' test`、`& 'C:\Program Files\tool.exe' '-x'`，避免关键字或数字表达式占据程序位；`Shell::join_args` 仅拼参数片段，不加调用符。
-- 原生 `.exe`：`Command::render_powershell_native(redirect?)` 在运行时按版本分支：PowerShell 7 的 `Windows`/`Standard` 模式使用单引号字面量；PowerShell 5.1 / `Legacy` 使用 stop-parsing + 双写引号的 MSVCRT 参数编码，在 PS5.1 与 pwsh 7.7 上对空串、内嵌引号、尾部反斜杠、`|`、`&`、`;`、Unicode 等大量值验证精确 argv。其平台边界：PS5.1 分支仍会展开 `%VAR%`；PowerShell 7 原生命令处理器会吞掉**恰为 `--%`** 的单个参数；PS5.1 分支不涵盖含 CR/LF 的参数。
+- 原生 `.exe`：`Command::render_powershell_native(redirect?)` 在运行时按版本分支：PowerShell 7.3+ 且 `PSNativeCommandArgumentPassing` 非 `Legacy` 时使用单引号字面量；Windows PowerShell 5.1、PowerShell 7.0–7.2 与 `Legacy` 模式使用 stop-parsing + 双写引号的 MSVCRT 参数编码。已在 PS5.1 与 pwsh 7.7 上对空串、内嵌引号、尾部反斜杠、`|`、`&`、`;`、Unicode 等大量值验证精确 argv。其平台边界：旧参数传递分支仍会展开 `%VAR%`；PowerShell 7 原生命令处理器会吞掉**恰为 `--%`** 的单个参数；旧参数传递分支不涵盖含 CR/LF 的参数。7.0–7.2 版本走旧参数传递分支（不读取该版本尚不存在的偏好变量），其行为与 `Legacy` 相同。
 - 精确 raw 回退：若参数落入上述原生边界，使用 `Command::render_create_process()` / `render_create_process_args()` 配合 `Start-Process -ArgumentList` 或 .NET `ProcessStartInfo.Arguments`（会改变 PowerShell 管道/流语义），或由 .NET 直接调用。普通 cmdlet/函数/脚本继续用 `render(Shell::PowerShell)`，不要用 native 版本。
 - 重定向：PowerShell 的 `>` 即使在路径加单引号后仍按 provider 通配符解析，因此路径含 `[`/`]`/`*`/`?` 时改用 `| Out-File -LiteralPath`。`[`/`]` 在 Windows 是合法文件名字符，会写入字面文件；`*`/`?` 在 Windows 不是合法文件名字符，运行时会报 `Illegal characters in path.`（不覆盖其他文件，fail-closed）。
 
@@ -272,7 +272,7 @@ CI（[`.github/workflows/ci.yml`](.github/workflows/ci.yml)）在三个操作系
 - **split 只做词法层**：未引用的 `;`、`&`、`|`、`<`、`>`、`(`、`)` 返回 `UnsupportedOperator`；管道、重定向、命令列表、子 shell 不在返回 `Array[String]` 的模型内。它也不展开 `$VAR`、`$(cmd)`、反引号、不做 glob，不识别保留字/复合命令，因此不是"安全简单命令"验证器。CRLF 换行/续行是 Windows 兼容扩展，严格 POSIX shell 把 CR 当普通字符。
 - **NUL（U+0000）**：`split`/`split_with` 以 `NulByte` 拒绝 NUL；`Command::try_render`（通过 `redirect`/`native`/`batch` 可选参数统一覆盖重定向、PowerShell 原生与批处理模式）与 `Shell::try_join` 以 `RenderError::{NulInProgram, NulInArgument, NulInPath}` 拒绝 NUL。`quote_*` 仍是纯词法变换，不检查 OS argv 可表示性；任何 OS 命令行都不可携带 NUL。
 - **cmd `%VAR%` / `!VAR!` 与批处理**：`cmd.exe /c` 会在引号内也展开 `%NAME%` 与延迟展开下的 `!NAME!`，`quote_cmd` 不做该层转义。`quote_cmd_batch`/`Command::render_cmd_batch` 把所有 `%` 双写以适配直接写入 `.bat`/`.cmd`；含 `!` 的值要求 `setlocal DisableDelayedExpansion`。`.bat` 内用 `%*`/`%1` 转发参数会二次解析，任何引用器都难以保证 `"`+元字符组合原样到达，调用方应避免用 `%*` 转发不可信参数。
-- **PowerShell 语言层与原生命令**：`quote_powershell`、`Shell::PowerShell`、`Command::render(PowerShell)` 保证语言层字面量（函数、cmdlet、脚本参数），在 PS5.1 与 pwsh 7 均验证。原生 `.exe` 使用 `render_powershell_native`：PS7 `Windows`/`Standard` 走普通单引号参数；PS5.1/`Legacy` 走 stop-parsing + 双写引号的 MSVCRT 编码。残余平台边界：PS5.1 分支展开 `%VAR%`；PowerShell 7 原生调用吞掉**恰为 `--%`** 的单个参数；PS5.1 分支不涵盖 CR/LF 参数。命中这些边界时用 `render_create_process` / `render_create_process_args` 配合 `Start-Process -ArgumentList` 或 `ProcessStartInfo.Arguments`（会改变 PowerShell 管道/流语义）。
+- **PowerShell 语言层与原生命令**：`quote_powershell`、`Shell::PowerShell`、`Command::render(PowerShell)` 保证语言层字面量（函数、cmdlet、脚本参数），在 PS5.1 与 pwsh 7 均验证。原生 `.exe` 使用 `render_powershell_native`：PowerShell 7.3+ 的 `Windows`/`Standard` 走普通单引号参数；PS5.1、PowerShell 7.0–7.2 与 `Legacy` 走 stop-parsing + 双写引号的 MSVCRT 编码。残余平台边界：旧参数传递分支展开 `%VAR%`；PowerShell 7 原生调用吞掉**恰为 `--%`** 的单个参数；旧参数传递分支不涵盖 CR/LF 参数。命中这些边界时用 `render_create_process` / `render_create_process_args` 配合 `Start-Process -ArgumentList` 或 `ProcessStartInfo.Arguments`（会改变 PowerShell 管道/流语义）。
 - **PowerShell 重定向**：`*`/`?`/`[`/`]` 会触发 `Out-File -LiteralPath`；`[`/`]` 是合法 Windows 文件名字符，会写字面文件；`*`/`?` 在 Windows 非法，运行时 fail-closed 报错且不覆盖邻居文件。
 - **程序位与 shell 内建/别名**：`Shell::join(argv)` 与 `Command::render` 使用同一个渲染器处理 POSIX 保留字/赋值词、cmd 语法字/前导 `@`、PowerShell 关键字/数字表达式；但 shell 内建命令与别名仍会优先于同名外部程序，需要强制某个外部可执行文件时请传入绝对路径（POSIX 也可加 `command` 前缀）。`Shell::join_args` 仅拼参数片段。
 - **Command 封装**：`Command` 字段私有，`arg`/`args` 复制 argv，`argv()` 返回副本；涉及 NUL 的可失败路径使用 `try_render` / `try_join`。

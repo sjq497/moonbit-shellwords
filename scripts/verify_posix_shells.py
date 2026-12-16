@@ -38,7 +38,11 @@ def candidate_shells() -> list[str]:
                 candidates.append(found)
         if os.name == "nt":
             program_files = os.environ.get("ProgramFiles", r"C:\Program Files")
-            roots = [
+            roots = []
+            msys_root = os.environ.get("MSYS2_ROOT")
+            if msys_root:
+                roots.append(os.path.join(msys_root, "usr", "bin"))
+            roots += [
                 os.path.join(program_files, "Git", "bin"),
                 os.path.join(program_files, "Git", "usr", "bin"),
                 r"D:\msys2\usr\bin",
@@ -73,6 +77,10 @@ def shell_environment(shell: str, all_shells: list[str]) -> dict[str, str]:
     candidates: list[str] = []
     if os.name == "nt":
         program_files = os.environ.get("ProgramFiles", r"C:\Program Files")
+        if os.environ.get("MSYS2_ROOT"):
+            candidates.append(
+                os.path.join(os.environ["MSYS2_ROOT"], "usr", "bin")
+            )
         candidates.extend(
             [
                 os.path.join(program_files, "Git", "usr", "bin"),

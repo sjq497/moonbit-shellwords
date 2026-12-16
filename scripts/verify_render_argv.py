@@ -113,7 +113,9 @@ def run_posix(shell: str, body: str, env: dict[str, str], cwd: str) -> subproces
 
 
 def run_cmd(line: str, cwd: str, env: dict[str, str]) -> subprocess.CompletedProcess:
-    path = write_temp(".bat", "@echo off\r\n" + line + "\r\n")
+    path = write_temp(
+        ".bat", "@echo off\r\nchcp 65001 >nul\r\n" + line + "\r\n"
+    )
     try:
         return subprocess.run(
             ["cmd.exe", "/d", "/c", path],
@@ -224,6 +226,7 @@ def main() -> int:
             )
             batch_script = (
                 "@echo off\r\n"
+                "chcp 65001 >nul\r\n"
                 "setlocal DisableDelayedExpansion\r\n"
                 + rendered
                 + "\r\n"
@@ -245,6 +248,8 @@ def main() -> int:
 
         # 3. Command::render(PowerShell) language-level quoting via a function
         #    probe, so Windows PowerShell 5.1 native marshaling is not involved.
+        if not powershells:
+            print("SKIP [PowerShell checks] no powershell.exe/pwsh found")
         ps_probe = (
             "function __shellwords_render_probe {\n"
             "  param([Parameter(ValueFromRemainingArguments = $true)][object[]] $rest)\n"

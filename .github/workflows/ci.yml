@@ -111,7 +111,13 @@ jobs:
       - name: install extra POSIX shells
         run: |
           sudo apt-get update
-          sudo apt-get install -y zsh mksh dash
+          sudo apt-get install -y zsh ksh mksh dash
+
+      - name: ensure expected shells are installed
+        run: |
+          for shell in bash dash zsh ksh mksh pwsh; do
+            command -v "$shell" >/dev/null || { echo "missing $shell"; exit 1; }
+          done
 
       - name: compare quoting across all POSIX shells
         run: python3 scripts/verify_posix_shells.py
