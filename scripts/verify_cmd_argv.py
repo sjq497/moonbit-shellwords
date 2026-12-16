@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -43,6 +44,11 @@ KNOWN_LIMITATIONS = {
     "%PATH%": "cmd.exe expands %VAR% even inside double quotes",
 }
 
+# Extra arguments used to catch cross-argument quote-state corruption. Both
+# contain cmd.exe syntax, so an unbalanced quote in a previous argument turns
+# them into real commands instead of argv elements.
+SENTINELS = ["tail&echo INJECTED", "head^&|<>()"]
+
 
 def write_dump_script() -> str:
     handle = tempfile.NamedTemporaryFile(
@@ -53,14 +59,27 @@ def write_dump_script() -> str:
     return handle.name
 
 
-def cmd_roundtrip(quoted: str, dump_script: str) -> list[str] | None:
-    """Run ``quoted`` through ``cmd.exe /c`` and return the argv it produced."""
-    inner = subprocess.list2cmdline([sys.executable, dump_script]) + " " + quoted
+def run_cmd(quoted_args: list[str], dump_script: str, redirect: str | None = None):
+    """Run quoted argument fragments through ``cmd.exe /c``."""
+    inner = (
+        subprocess.list2cmdline([sys.executable, dump_script])
+        + " "
+        + " ".join(quoted_args)
+    )
+    if redirect is not None:
+        inner += " > " + subprocess.list2cmdline([redirect])
     # `cmd /c ""prog" args"` is the documented form that survives a quoted
     # executable path; a bare `cmd /c "..."` would strip the quotes and hand the
     # metacharacters back to cmd's parser.
     command_line = 'cmd.exe /c "' + inner + '"'
-    completed = subprocess.run(command_line, capture_output=True)
+    return subprocess.run(command_line, capture_output=True)
+
+
+def cmd_roundtrip(
+    quoted_args: list[str], dump_script: str, redirect: str | None = None
+) -> list[str] | None:
+    """Return the argv a real cmd.exe handed to the dump script."""
+    completed = run_cmd(quoted_args, dump_script, redirect)
     if completed.returncode != 0:
         sys.stderr.write(completed.stderr.decode("utf-8", "replace"))
         return None
@@ -75,33 +94,81 @@ def main() -> int:
     if os.name != "nt":
         print("skipped: cmd.exe is only available on Windows")
         return 0
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="backslashreplace")
+        except (AttributeError, ValueError):
+            pass
 
     quoted = quote_with_cli("cmd", CORPUS)
+    sentinel_quoted = quote_with_cli("cmd", SENTINELS)
     dump_script = write_dump_script()
+    redirect_dir = tempfile.mkdtemp(prefix="shellwords-cmd-redirect-")
     failures = 0
     skipped = 0
+    stale = 0
     try:
         for index, value in enumerate(CORPUS):
-            actual = cmd_roundtrip(quoted[index], dump_script)
+            actual = cmd_roundtrip([quoted[index]], dump_script)
             if value in KNOWN_LIMITATIONS:
                 if actual == [value]:
+                    stale += 1
                     print(
-                        f"NOTE {value!r} roundtrips now; drop it from KNOWN_LIMITATIONS"
+                        f"STALE LIMITATION {value!r} roundtrips now; "
+                        "drop it from KNOWN_LIMITATIONS"
                     )
                 else:
                     skipped += 1
                 continue
             if actual != [value]:
                 failures += 1
-                print(f"CMD MISMATCH {value!r}: quoted {quoted[index]!r} -> {actual!r}")
+                print(
+                    f"CMD MISMATCH {value!r}: quoted {quoted[index]!r} -> {actual!r}"
+                )
+                continue
+            # The same value must stay one argument when followed or preceded by
+            # an argument full of cmd.exe metacharacters.
+            for first, second, expected in [
+                (quoted[index], sentinel_quoted[0], [value, SENTINELS[0]]),
+                (sentinel_quoted[1], quoted[index], [SENTINELS[1], value]),
+            ]:
+                context_actual = cmd_roundtrip([first, second], dump_script)
+                if context_actual != expected:
+                    failures += 1
+                    print(
+                        f"CMD CONTEXT MISMATCH {value!r}: "
+                        f"{expected!r} -> {context_actual!r}"
+                    )
+            # Redirection must not be swallowed as an argument after a value
+            # containing an embedded double quote.
+            if '"' in value:
+                redirect_path = os.path.join(redirect_dir, f"out-{index}.txt")
+                completed = run_cmd([quoted[index]], dump_script, redirect_path)
+                redirected = None
+                try:
+                    with open(redirect_path, encoding="utf-8") as handle:
+                        redirected = json.load(handle)
+                except (OSError, ValueError):
+                    pass
+                if (
+                    completed.returncode != 0
+                    or completed.stdout.strip()
+                    or redirected != [value]
+                ):
+                    failures += 1
+                    print(
+                        f"CMD REDIRECT MISMATCH {value!r}: "
+                        f"stdout={completed.stdout!r} file={redirected!r}"
+                    )
     finally:
         os.unlink(dump_script)
+        shutil.rmtree(redirect_dir, ignore_errors=True)
 
     print(
         f"corpus: {len(CORPUS)} values, {failures} mismatch(es), "
-        f"{skipped} documented limitation(s)"
+        f"{skipped} documented limitation(s), {stale} stale limitation(s)"
     )
-    return 1 if failures else 0
+    return 1 if failures or stale else 0
 
 
 if __name__ == "__main__":

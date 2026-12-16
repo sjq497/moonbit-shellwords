@@ -10,8 +10,12 @@ pub(all) enum SplitErrorKind {
   UnterminatedSingleQuote
   /// A `"` was opened but never closed.
   UnterminatedDoubleQuote
-  /// The input ends with a lone backslash.
+  /// The input ends with a lone backslash outside quotes.
   TrailingEscape
+  /// An unquoted shell control operator (`;`, `&`, `|`, `<`, `>`, `(`, `)`)
+  /// was found. `split` only handles simple command lines, not pipelines,
+  /// redirections, command lists or subshells.
+  UnsupportedOperator
 }
 
 ///|
@@ -30,16 +34,21 @@ pub fn SplitError::describe(self : SplitError) -> String {
     UnterminatedSingleQuote => "unterminated single quote"
     UnterminatedDoubleQuote => "unterminated double quote"
     TrailingEscape => "trailing backslash"
+    UnsupportedOperator => "unsupported shell operator"
   }
   "\{reason} at character \{self.position}"
 }
 
 ///|
-/// Split a POSIX shell command line into words.
+/// Split a simple POSIX shell command line into words.
 ///
 /// Handles single quotes, double quotes, backslash escapes, `\`-newline line
 /// continuations and runs of blanks. `#` is *not* treated as a comment unless
 /// `comments` is enabled.
+///
+/// Only simple commands are supported: an unquoted shell control operator
+/// (`;`, `&`, `|`, `<`, `>`, `(`, `)`) is rejected with `UnsupportedOperator`
+/// instead of being glued onto a neighbouring word.
 ///
 /// CRLF counts as one line break so Windows command lines work; a lone CR is an
 /// ordinary character, exactly as in POSIX. `\` followed by LF or CRLF is a
@@ -151,6 +160,9 @@ pub fn split_with(
           } else if escaped == '\n' {
             // Line continuation inside double quotes.
             i = i + 2
+          } else if escaped == '\r' && i + 2 < len && chars[i + 2] == '\n' {
+            // CRLF line continuation inside double quotes.
+            i = i + 3
           } else {
             // Not a special escape inside double quotes: keep the backslash.
             current.write_char('\\')
@@ -165,6 +177,14 @@ pub fn split_with(
       if !closed {
         return Err({ kind: UnterminatedDoubleQuote, position: opened_at, })
       }
+    } else if c == ';' ||
+      c == '&' ||
+      c == '|' ||
+      c == '<' ||
+      c == '>' ||
+      c == '(' ||
+      c == ')' {
+      return Err({ kind: UnsupportedOperator, position: i, })
     } else {
       in_word = true
       current.write_char(c)

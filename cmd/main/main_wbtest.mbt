@@ -62,6 +62,75 @@ test "cli: --shell needs a known value" {
 }
 
 ///|
+/// Extract the validation error for one subcommand, or a marker for success.
+fn flag_error(command : String, flags : Flags) -> String {
+  match validate_flags(command, flags) {
+    Ok(_) => "<ok>"
+    Err(message) => message
+  }
+}
+
+///|
+test "cli: options are validated per subcommand" {
+  let split_ok : Flags = {
+    shell: None,
+    comments: true,
+    json: true,
+    all: false,
+  }
+  assert_eq(flag_error("split", split_ok), "<ok>")
+  let split_shell : Flags = {
+    shell: Some(@lib.Shell::Cmd),
+    comments: false,
+    json: false,
+    all: false,
+  }
+  assert_eq(flag_error("split", split_shell), "--shell is not valid for split")
+  let split_all : Flags = {
+    shell: None,
+    comments: false,
+    json: false,
+    all: true,
+  }
+  assert_eq(flag_error("split", split_all), "--all is not valid for split")
+  let quote_comments : Flags = {
+    shell: None,
+    comments: true,
+    json: false,
+    all: false,
+  }
+  assert_eq(
+    flag_error("quote", quote_comments),
+    "--comments is only valid for split",
+  )
+  assert_eq(
+    flag_error("join", quote_comments),
+    "--comments is only valid for split",
+  )
+  let quote_all : Flags = {
+    shell: None,
+    comments: false,
+    json: true,
+    all: true,
+  }
+  assert_eq(flag_error("quote", quote_all), "<ok>")
+  let quote_all_shell : Flags = {
+    shell: Some(@lib.Shell::Posix),
+    comments: false,
+    json: false,
+    all: true,
+  }
+  assert_eq(
+    flag_error("quote", quote_all_shell),
+    "--all and --shell cannot be combined",
+  )
+  assert_eq(
+    flag_error("join", quote_all_shell),
+    "--all and --shell cannot be combined",
+  )
+}
+
+///|
 test "cli: json helpers quote, escape and nest" {
   assert_eq(json_string("a b"), "\"a b\"")
   assert_eq(json_string("a \"b\""), "\"a \\\"b\\\"\"")

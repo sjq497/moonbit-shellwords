@@ -2,8 +2,9 @@
 
 ## Pre-commit hook
 
-The hook formats the tree, denies warnings and runs the wasm test suite, so a
-commit never lands with a broken build.
+The hook formats the tree, fails if formatting produced unstaged changes, denies
+warnings and runs the wasm test suite, so a commit never lands with unformatted
+code or a broken build.
 
 Enable it once per clone:
 

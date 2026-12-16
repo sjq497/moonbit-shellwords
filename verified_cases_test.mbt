@@ -3,11 +3,14 @@
 // Every `posix` column below was produced by this library, expanded by a real
 // POSIX shell and compared byte for byte with the input value:
 //   GNU bash, version 5.3.20(1)-release (x86_64-pc-cygwin)
-// Every `powershell` column was pasted in argument position and read back
-// from the receiving command's argv by:
-//   5.1.26100.9818
-// The `cmd` column follows the documented CreateProcess/MSVCRT argument
-// parsing rules and is covered by the golden tests instead.
+// Every `powershell` column was pasted in PowerShell argument position and
+// read back from a PowerShell function parameter (ValueFromRemainingArguments)
+// by:
+//   5.1.26100.10248
+// This checks PowerShell language-level quoting, not Windows PowerShell 5.1
+// native executable argument marshaling (see README.md).
+// The `cmd` column follows the documented cmd.exe/MSVCRT rules and is covered
+// by verify_cmd_argv.py against a real cmd.exe in CI.
 
 ///|
 struct VerifiedCase {
@@ -66,7 +69,7 @@ let verified_cases : Array[VerifiedCase] = [
     input: "a-b_c.d/e:f,g@h%i+j=k",
     posix: "a-b_c.d/e:f,g@h%i+j=k",
     powershell: "'a-b_c.d/e:f,g@h%i+j=k'",
-    cmd: "a-b_c.d/e:f,g@h%i+j=k",
+    cmd: "\"a-b_c.d/e:f,g@h%i+j=k\"",
     powershell_checked: true,
   },
   {
@@ -101,14 +104,14 @@ let verified_cases : Array[VerifiedCase] = [
     input: "say \"hi\"",
     posix: "'say \"hi\"'",
     powershell: "'say \"hi\"'",
-    cmd: "\"say \\\"hi\\\"\"",
+    cmd: "^\"say^ \\^\"hi\\^\"^\"",
     powershell_checked: true,
   },
   {
     input: "\"",
     posix: "'\"'",
     powershell: "'\"'",
-    cmd: "\"\\\"\"",
+    cmd: "^\"\\^\"^\"",
     powershell_checked: true,
   },
   {
@@ -136,7 +139,7 @@ let verified_cases : Array[VerifiedCase] = [
     input: "a\\\\\"b",
     posix: "'a\\\\\"b'",
     powershell: "'a\\\\\"b'",
-    cmd: "\"a\\\\\\\\\\\"b\"",
+    cmd: "^\"a\\\\\\\\\\^\"b^\"",
     powershell_checked: true,
   },
   {
@@ -171,7 +174,7 @@ let verified_cases : Array[VerifiedCase] = [
     input: "a;b",
     posix: "'a;b'",
     powershell: "'a;b'",
-    cmd: "a;b",
+    cmd: "\"a;b\"",
     powershell_checked: true,
   },
   {
@@ -262,14 +265,14 @@ let verified_cases : Array[VerifiedCase] = [
     input: "equals=sign,comma",
     posix: "equals=sign,comma",
     powershell: "'equals=sign,comma'",
-    cmd: "equals=sign,comma",
+    cmd: "\"equals=sign,comma\"",
     powershell_checked: true,
   },
   {
     input: "--flag=value",
     posix: "--flag=value",
     powershell: "'--flag=value'",
-    cmd: "--flag=value",
+    cmd: "\"--flag=value\"",
     powershell_checked: true,
   },
   {
@@ -311,7 +314,7 @@ let verified_cases : Array[VerifiedCase] = [
     input: "quote'and\"mix",
     posix: "'quote'\\''and\"mix'",
     powershell: "'quote''and\"mix'",
-    cmd: "\"quote'and\\\"mix\"",
+    cmd: "^\"quote'and\\^\"mix^\"",
     powershell_checked: true,
   },
   {
@@ -328,6 +331,118 @@ let verified_cases : Array[VerifiedCase] = [
     cmd: "\"  \"",
     powershell_checked: true,
   },
+  {
+    input: "x\"y",
+    posix: "'x\"y'",
+    powershell: "'x\"y'",
+    cmd: "^\"x\\^\"y^\"",
+    powershell_checked: true,
+  },
+  {
+    input: "a\"b&echo INJECTED",
+    posix: "'a\"b&echo INJECTED'",
+    powershell: "'a\"b&echo INJECTED'",
+    cmd: "^\"a\\^\"b^&echo^ INJECTED^\"",
+    powershell_checked: true,
+  },
+  {
+    input: "a\"b^c",
+    posix: "'a\"b^c'",
+    powershell: "'a\"b^c'",
+    cmd: "^\"a\\^\"b^^c^\"",
+    powershell_checked: true,
+  },
+  {
+    input: "a\"b>out.txt",
+    posix: "'a\"b>out.txt'",
+    powershell: "'a\"b>out.txt'",
+    cmd: "^\"a\\^\"b^>out.txt^\"",
+    powershell_checked: true,
+  },
+  {
+    input: "a\"b<c",
+    posix: "'a\"b<c'",
+    powershell: "'a\"b<c'",
+    cmd: "^\"a\\^\"b^<c^\"",
+    powershell_checked: true,
+  },
+  {
+    input: "a\"b(1)",
+    posix: "'a\"b(1)'",
+    powershell: "'a\"b(1)'",
+    cmd: "^\"a\\^\"b^(1^)^\"",
+    powershell_checked: true,
+  },
+  {
+    input: "x\" \"y z",
+    posix: "'x\" \"y z'",
+    powershell: "'x\" \"y z'",
+    cmd: "^\"x\\^\"^ \\^\"y^ z^\"",
+    powershell_checked: true,
+  },
+  {
+    input: "a b\\",
+    posix: "'a b\\'",
+    powershell: "'a b\\'",
+    cmd: "\"a b\\\\\"",
+    powershell_checked: true,
+  },
+  {
+    input: "a b\\\\",
+    posix: "'a b\\\\'",
+    powershell: "'a b\\\\'",
+    cmd: "\"a b\\\\\\\\\"",
+    powershell_checked: true,
+  },
+  {
+    input: "123",
+    posix: "123",
+    powershell: "'123'",
+    cmd: "123",
+    powershell_checked: true,
+  },
+  {
+    input: ".5",
+    posix: ".5",
+    powershell: "'.5'",
+    cmd: ".5",
+    powershell_checked: true,
+  },
+  {
+    input: "1e3",
+    posix: "1e3",
+    powershell: "'1e3'",
+    cmd: "1e3",
+    powershell_checked: true,
+  },
+  {
+    input: "0x10",
+    posix: "0x10",
+    powershell: "'0x10'",
+    cmd: "0x10",
+    powershell_checked: true,
+  },
+  {
+    input: "1kb",
+    posix: "1kb",
+    powershell: "'1kb'",
+    cmd: "1kb",
+    powershell_checked: true,
+  },
+  {
+    input: "a’b",
+    posix: "'a’b'",
+    powershell: "'a’’b'",
+    cmd: "a’b",
+    powershell_checked: true,
+  },
+  {
+    input: "a’ ; Write-Output INJECTED; #",
+    posix: "'a’ ; Write-Output INJECTED; #'",
+    powershell: "'a’’ ; Write-Output INJECTED; #'",
+    cmd: "\"a’ ; Write-Output INJECTED; #\"",
+    powershell_checked: true,
+  },
 ]
 
 ///|
@@ -339,7 +454,7 @@ test "verified: posix quoting roundtrips through a real shell" {
 }
 
 ///|
-test "verified: powershell quoting roundtrips through a real shell" {
+test "verified: powershell quoting roundtrips through PowerShell parameter binding" {
   for case in verified_cases {
     if case.powershell_checked {
       assert_eq(@shellwords.quote_powershell(case.input), case.powershell)

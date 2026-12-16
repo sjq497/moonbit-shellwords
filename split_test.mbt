@@ -62,6 +62,41 @@ test "split: line continuation" {
 }
 
 ///|
+test "split: CRLF continuation inside double quotes" {
+  assert_eq(@shellwords.split("\"a\\\r\nb\"").unwrap(), ["ab"])
+  assert_eq(@shellwords.split("\"a\\\r\n\"").unwrap(), ["a"])
+  assert_eq(@shellwords.split_with("\"a\\\r\nb\" c", comments=true).unwrap(), [
+    "ab", "c",
+  ])
+  let unterminated = @shellwords.split("\"a\\\r\nb").unwrap_err()
+  assert_eq(unterminated.kind, @shellwords.UnterminatedDoubleQuote)
+  assert_eq(unterminated.position, 0)
+}
+
+///|
+test "split: unquoted shell operators are rejected" {
+  for op in [";", "&", "|", "<", ">", "(", ")"] {
+    let err = @shellwords.split("a" + op + "b").unwrap_err()
+    assert_eq(err.kind, @shellwords.UnsupportedOperator)
+    assert_eq(err.position, 1)
+    assert_eq(err.describe(), "unsupported shell operator at character 1")
+  }
+  // Quoted or escaped operators remain ordinary word characters.
+  assert_eq(@shellwords.split("'a;b' \"c|d\"").unwrap(), ["a;b", "c|d"])
+  assert_eq(@shellwords.split("a\\;b").unwrap(), ["a;b"])
+  assert_eq(
+    @shellwords.split_with("'a;b' # trailing", comments=true).unwrap(),
+    ["a;b"],
+  )
+  let comment_after_operator = @shellwords.split_with(
+    "echo hi;#c",
+    comments=true,
+  ).unwrap_err()
+  assert_eq(comment_after_operator.kind, @shellwords.UnsupportedOperator)
+  assert_eq(comment_after_operator.position, 7)
+}
+
+///|
 test "split: unicode" {
   assert_eq(@shellwords.split("中文 '参数 一'").unwrap(), [
     "中文", "参数 一",

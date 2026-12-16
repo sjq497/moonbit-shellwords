@@ -7,5 +7,9 @@
 set -e
 
 moon fmt
+if ! git diff --quiet -- .; then
+  echo "moon fmt changed files; stage the formatted result and retry" >&2
+  exit 1
+fi
 moon check --deny-warn
 moon test --target wasm

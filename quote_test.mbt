@@ -67,8 +67,8 @@ test "quote_cmd: no quoting needed" {
 test "quote_cmd: quoting and backslash doubling" {
   assert_eq(@shellwords.quote_cmd(""), "\"\"")
   assert_eq(@shellwords.quote_cmd("hello world"), "\"hello world\"")
-  assert_eq(@shellwords.quote_cmd("a\"b"), "\"a\\\"b\"")
-  assert_eq(@shellwords.quote_cmd("\""), "\"\\\"\"")
+  assert_eq(@shellwords.quote_cmd("a\"b"), "^\"a\\^\"b^\"")
+  assert_eq(@shellwords.quote_cmd("\""), "^\"\\^\"^\"")
   // A trailing backslash would otherwise escape the closing quote.
   assert_eq(@shellwords.quote_cmd("a b\\"), "\"a b\\\\\"")
   assert_eq(
@@ -77,7 +77,7 @@ test "quote_cmd: quoting and backslash doubling" {
   )
   // Backslashes not followed by a quote are left alone.
   assert_eq(@shellwords.quote_cmd("a b\\c"), "\"a b\\c\"")
-  assert_eq(@shellwords.quote_cmd("a\\\\\"b"), "\"a\\\\\\\\\\\"b\"")
+  assert_eq(@shellwords.quote_cmd("a\\\\\"b"), "^\"a\\\\\\\\\\^\"b^\"")
 }
 
 ///|
@@ -88,6 +88,10 @@ test "quote_cmd: shell metacharacters are quoted" {
   assert_eq(@shellwords.quote_cmd("a<b"), "\"a<b\"")
   assert_eq(@shellwords.quote_cmd("a^b"), "\"a^b\"")
   assert_eq(@shellwords.quote_cmd("a(b)"), "\"a(b)\"")
+  // `;`, `,` and `=` are token delimiters for cmd.exe's command parser.
+  assert_eq(@shellwords.quote_cmd("a;b"), "\"a;b\"")
+  assert_eq(@shellwords.quote_cmd("a,b"), "\"a,b\"")
+  assert_eq(@shellwords.quote_cmd("a=b"), "\"a=b\"")
   // `cmd.exe` expands `%VAR%` even inside double quotes, so quoting would not
   // help; this is the documented boundary, not a bug.
   assert_eq(@shellwords.quote_cmd("%PATH%"), "%PATH%")
@@ -97,6 +101,31 @@ test "quote_cmd: shell metacharacters are quoted" {
     "C:\\Windows\\System32",
   )
   assert_eq(@shellwords.quote_cmd("a*b"), "a*b")
+}
+
+///|
+test "quote_cmd: embedded quotes add a cmd-aware caret layer" {
+  assert_eq(@shellwords.quote_cmd("a\"b"), "^\"a\\^\"b^\"")
+  assert_eq(@shellwords.quote_cmd("a\"&b"), "^\"a\\^\"^&b^\"")
+  assert_eq(@shellwords.quote_cmd("a\" b"), "^\"a\\^\"^ b^\"")
+  assert_eq(@shellwords.quote_cmd("a\"^b"), "^\"a\\^\"^^b^\"")
+  assert_eq(@shellwords.quote_cmd("a\"b\\"), "^\"a\\^\"b\\\\^\"")
+  assert_eq(@shellwords.quote_cmd("a\"\\\\b"), "^\"a\\^\"\\\\b^\"")
+}
+
+///|
+test "quote_create_process: raw CreateProcess argv quoting" {
+  assert_eq(@shellwords.quote_create_process("hello"), "hello")
+  assert_eq(@shellwords.quote_create_process("a&b"), "a&b")
+  assert_eq(@shellwords.quote_create_process(""), "\"\"")
+  assert_eq(@shellwords.quote_create_process("hello world"), "\"hello world\"")
+  assert_eq(@shellwords.quote_create_process("a\tb"), "\"a\tb\"")
+  assert_eq(@shellwords.quote_create_process("a\nb"), "\"a\nb\"")
+  assert_eq(@shellwords.quote_create_process("a\rb"), "\"a\rb\"")
+  assert_eq(@shellwords.quote_create_process("a\"b"), "\"a\\\"b\"")
+  assert_eq(@shellwords.quote_create_process("a\\\"b"), "\"a\\\\\\\"b\"")
+  assert_eq(@shellwords.quote_create_process("a b\\"), "\"a b\\\\\"")
+  assert_eq(@shellwords.quote_create_process("a\"\\\\b"), "\"a\\\"\\\\b\"")
 }
 
 ///|
@@ -123,4 +152,29 @@ test "quote_powershell: bare and quoted" {
   assert_eq(@shellwords.quote_powershell("$env:PATH"), "'$env:PATH'")
   assert_eq(@shellwords.quote_powershell("a;b"), "'a;b'")
   assert_eq(@shellwords.quote_powershell(""), "''")
+}
+
+///|
+test "quote_powershell: numeric-like tokens stay strings" {
+  assert_eq(@shellwords.quote_powershell("123"), "'123'")
+  assert_eq(@shellwords.quote_powershell("1.5"), "'1.5'")
+  assert_eq(@shellwords.quote_powershell(".5"), "'.5'")
+  assert_eq(@shellwords.quote_powershell("1e3"), "'1e3'")
+  assert_eq(@shellwords.quote_powershell("0x10"), "'0x10'")
+  assert_eq(@shellwords.quote_powershell("1kb"), "'1kb'")
+  // A leading `+` and a dot-led identifier are plain strings.
+  assert_eq(@shellwords.quote_powershell("+1"), "+1")
+  assert_eq(@shellwords.quote_powershell(".foo"), ".foo")
+}
+
+///|
+test "quote_powershell: Unicode smart single quotes are escaped" {
+  assert_eq(@shellwords.quote_powershell("a‘b"), "'a‘‘b'")
+  assert_eq(@shellwords.quote_powershell("a’b"), "'a’’b'")
+  assert_eq(@shellwords.quote_powershell("a‚b"), "'a‚‚b'")
+  assert_eq(@shellwords.quote_powershell("a‛b"), "'a‛‛b'")
+  assert_eq(
+    @shellwords.quote_powershell("a’ ; Write-Output PWNED; #"),
+    "'a’’ ; Write-Output PWNED; #'",
+  )
 }

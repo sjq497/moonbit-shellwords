@@ -12,6 +12,8 @@ pub fn escape_posix_double_quoted(String) -> String
 
 pub fn quote_cmd(String) -> String
 
+pub fn quote_create_process(String) -> String
+
 pub fn quote_posix(String) -> String
 
 pub fn quote_posix_always(String) -> String
@@ -64,6 +66,7 @@ pub(all) enum SplitErrorKind {
   UnterminatedSingleQuote
   UnterminatedDoubleQuote
   TrailingEscape
+  UnsupportedOperator
 }
 
 // Type aliases

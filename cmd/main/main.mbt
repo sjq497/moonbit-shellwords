@@ -1,9 +1,9 @@
 // `shellwords` command line interface.
 //
 // Usage:
-//   shellwords split   [--comments] [--json] [--] <command-line>
-//   shellwords quote   [--shell <posix|cmd|powershell>] [--] <value>...
-//   shellwords join    [--shell <posix|cmd|powershell>] [--] <arg>...
+//   shellwords split   [-c|--comments] [--json] [--] <command-line>
+//   shellwords quote   [-s|--shell <posix|cmd|powershell>] [-a|--all] [--json] [--] <value>...
+//   shellwords join    [-s|--shell <posix|cmd|powershell>] [-a|--all] [--json] [--] <arg>...
 //   shellwords help
 
 ///|
@@ -11,10 +11,13 @@ let usage : String =
   #|shellwords - quote, escape and split shell command lines
   #|
   #|Usage:
-  #|  shellwords split [--comments] [--json] [--] <command-line>
-  #|  shellwords quote [--shell <posix|cmd|powershell>] [--] <value>...
-  #|  shellwords join  [--shell <posix|cmd|powershell>] [--] <arg>...
+  #|  shellwords split [-c|--comments] [--json] [--] <command-line>
+  #|  shellwords quote [-s|--shell <posix|cmd|powershell>] [-a|--all] [--json] [--] <value>...
+  #|  shellwords join  [-s|--shell <posix|cmd|powershell>] [-a|--all] [--json] [--] <arg>...
   #|  shellwords help
+  #|
+  #|Each subcommand accepts only the options listed above; options must precede
+  #|the first positional argument, and `--all` cannot be combined with `--shell`.
   #|
   #|`--` ends option parsing: everything after it is data, even when it starts
   #|with `-`.
@@ -273,12 +276,45 @@ fn parse_flags(rest : Array[String]) -> Result[Parsed, String] {
 }
 
 ///|
+/// Reject options that have no meaning for the selected subcommand.
+fn validate_flags(command : String, flags : Flags) -> Result[Unit, String] {
+  match command {
+    "split" => {
+      match flags.shell {
+        Some(_) => return Err("--shell is not valid for split")
+        None => ()
+      }
+      if flags.all {
+        return Err("--all is not valid for split")
+      }
+    }
+    "quote" | "join" => {
+      if flags.comments {
+        return Err("--comments is only valid for split")
+      }
+      if flags.all {
+        match flags.shell {
+          Some(_) => return Err("--all and --shell cannot be combined")
+          None => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  Ok(())
+}
+
+///|
 /// Run one subcommand with already parsed options.
 fn dispatch(
   command : String,
   flags : Flags,
   positional : Array[String],
 ) -> Unit {
+  match validate_flags(command, flags) {
+    Err(message) => return fail(message)
+    Ok(_) => ()
+  }
   match command {
     "split" => {
       if positional.length() == 0 {

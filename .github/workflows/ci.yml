@@ -11,8 +11,8 @@ permissions:
   contents: read
 
 env:
-  # The verification script uses whichever PowerShell is on PATH; on Linux and
-  # macOS that is `pwsh`, on Windows it defaults to Windows PowerShell 5.1.
+  # Linux/macOS verification jobs use PowerShell 7 (`pwsh`). The Windows
+  # cmd-verification job overrides this to check Windows PowerShell 5.1 too.
   SHELLWORDS_PWSH: pwsh
 
 jobs:
@@ -105,7 +105,7 @@ jobs:
         run: moon test --target wasm
 
   cmd-verification:
-    name: verify cmd quoting through a real cmd.exe
+    name: verify cmd.exe and Windows PowerShell 5.1 quoting
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
@@ -113,5 +113,10 @@ jobs:
       - name: Install MoonBit toolchain
         uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
 
-      - name: compare with a real argv parser
+      - name: compare with a real cmd.exe argv parser
         run: python scripts/verify_cmd_argv.py
+
+      - name: compare with Windows PowerShell 5.1 parameter binding
+        env:
+          SHELLWORDS_PWSH: powershell.exe
+        run: python scripts/verify_against_shell.py --check

@@ -4,6 +4,79 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-17
+
+### Security
+
+- `quote_cmd` now adds a cmd.exe-aware caret layer when a value contains a
+  double quote. A `\"` escape only protects the quote for MSVCRT; cmd.exe used
+  to end its quoted region at the embedded `"`, allowing following
+  `& | < > ^ ( )` characters to execute commands or hijack redirections. The
+  new encoding keeps cmd.exe outside its quoted region and hands MSVCRT the
+  same `"..."` argument (#1).
+- `quote_powershell` now doubles the Unicode smart single quotes U+2018..U+201B
+  in addition to ASCII `'`, since PowerShell treats them as string delimiters.
+  Values such as `a’ ; command; #` can no longer terminate the literal early.
+- `quote_cmd` now also quotes the cmd.exe token delimiters `;`, `,` and `=`,
+  so program names containing them are not split before lookup.
+- `quote_powershell` now quotes numeric-looking values (`123`, `.5`, `1e3`,
+  `0x10`, `1kb`, ...) so untyped PowerShell parameters receive `String`, not
+  `Int32`/`Double` values.
+
+### Added
+
+- `quote_create_process` for raw `CreateProcess`/MSVCRT command lines. It has
+  no cmd.exe syntax handling; use `quote_cmd` when cmd.exe will interpret the
+  command line.
+
+### Fixed
+
+- `Command::render` handles command-position semantics: POSIX reserved words
+  and assignment-shaped words (`if`, `for`, `time`, `A=1`, ...), cmd syntax
+  words (`if`, `for`, `rem`), and PowerShell keywords/numeric expressions are
+  quoted so they cannot take over the program position. PowerShell rendering
+  now always emits `& '<program>' ...`.
+- `Command::render_redirect` uses `Out-File -LiteralPath` for PowerShell paths
+  containing `*`, `?`, `[` or `]`; PowerShell's `>` operator otherwise treats
+  those quoted paths as provider wildcards and can overwrite a different file.
+- `split` handles `\` + CRLF line continuations inside double quotes, matching
+  the documented LF/CRLF behavior.
+- `split` rejects unquoted shell control operators (`;`, `&`, `|`, `<`, `>`,
+  `(`, `)`) with the new `SplitErrorKind::UnsupportedOperator` instead of
+  gluing them onto a neighbouring word. It only parses simple command lines.
+- `cmd/main` rejects options that are not valid for the selected subcommand
+  (`split --shell`, `split --all`, `quote --comments`, `join --comments`) and
+  rejects combining `--all` with `--shell`; usage text now lists all supported
+  options.
+- `scripts/verify_against_shell.py` now checks POSIX argument count with
+  `set --` rather than only concatenated bytes, auto-detects Git Bash/PowerShell
+  on Windows and `pwsh` elsewhere, checks PowerShell bound types, escapes
+  U+2028/U+2029 in generated literals, and describes the PowerShell check as
+  language-level parameter binding (not native `.exe` argv).
+- `scripts/verify_cmd_argv.py` tests each value in multi-argument contexts with
+  cmd metacharacter sentinels and checks redirection after quoted values;
+  stale known-limitation entries now fail the script. Both verification scripts
+  avoid console encoding crashes.
+- `.githooks/pre-commit` now fails when `moon fmt` leaves formatting changes
+  instead of silently committing unformatted staged content.
+
+### Changed
+
+- `quote_cmd` output changes for values containing `"` (caret layer) and for
+  values containing `;`, `,` or `=` (now quoted).
+- `quote_powershell` output changes for smart single quotes and numeric-looking
+  words, which are now single-quoted.
+- `Command::render(PowerShell)` output now always starts with `& '<program>'`.
+- `Command::render` output changes for POSIX reserved/assignment program names
+  and cmd/PowerShell syntax-word program names.
+
+### Documentation
+
+- Clarified the PowerShell 5.1 native executable marshaling limitation, NUL
+  (U+0000) input precondition, simple-command scope of `split`, cmd.exe
+  `%VAR%`/`!VAR!` expansion boundary, and CI job counts. README install
+  snippet now uses 0.1.2.
+
 ## [0.1.1] - 2026-12-10
 
 ### Fixed

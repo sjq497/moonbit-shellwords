@@ -42,8 +42,9 @@ test "command: builder chaining" {
   assert_eq(cmd.argv(), ["ls", "-l", "my dir"])
   assert_eq(cmd.render(@shellwords.Shell::Posix), "ls -l 'my dir'")
   assert_eq(cmd.render(@shellwords.Shell::Cmd), "ls -l \"my dir\"")
-  // PowerShell would bind `-l` as a parameter, so it must be quoted.
-  assert_eq(cmd.render(@shellwords.Shell::PowerShell), "ls '-l' 'my dir'")
+  // PowerShell binds `-l` as a parameter and gets the call operator for the
+  // quoted program name.
+  assert_eq(cmd.render(@shellwords.Shell::PowerShell), "& 'ls' '-l' 'my dir'")
 }
 
 ///|
@@ -76,18 +77,29 @@ test "command: derived builders leave the base untouched" {
 }
 
 ///|
-test "command: PowerShell uses the call operator for a quoted program" {
+test "command: PowerShell always uses the call operator" {
   let cmd = @shellwords.Command::new("C:\\Program Files\\tool.exe").arg("-x")
   assert_eq(
     cmd.render(@shellwords.Shell::PowerShell),
     "& 'C:\\Program Files\\tool.exe' '-x'",
   )
-  // No call operator when the program name can stay bare.
+  // A bare program name is quoted too, so keywords and numeric expressions
+  // cannot take over the command position.
   assert_eq(
     @shellwords.Command::new("moon")
     .arg("test")
     .render(@shellwords.Shell::PowerShell),
-    "moon test",
+    "& 'moon' test",
+  )
+  assert_eq(
+    @shellwords.Command::new("if")
+    .arg("x")
+    .render(@shellwords.Shell::PowerShell),
+    "& 'if' x",
+  )
+  assert_eq(
+    @shellwords.Command::new("123").render(@shellwords.Shell::PowerShell),
+    "& '123'",
   )
   // Other dialects never need the call operator.
   assert_eq(
@@ -97,11 +109,66 @@ test "command: PowerShell uses the call operator for a quoted program" {
 }
 
 ///|
+test "command: program position handles reserved and assignment words" {
+  assert_eq(
+    @shellwords.Command::new("if").arg("x").render(@shellwords.Shell::Posix),
+    "'if' x",
+  )
+  assert_eq(
+    @shellwords.Command::new("for").arg("x").render(@shellwords.Shell::Posix),
+    "'for' x",
+  )
+  assert_eq(
+    @shellwords.Command::new("time")
+    .arg("echo")
+    .arg("hi")
+    .render(@shellwords.Shell::Posix),
+    "'time' echo hi",
+  )
+  assert_eq(
+    @shellwords.Command::new("A=1")
+    .arg("victim")
+    .render(@shellwords.Shell::Posix),
+    "'A=1' victim",
+  )
+  assert_eq(
+    @shellwords.Command::new("if").arg("x").render(@shellwords.Shell::Cmd),
+    "\"if\" x",
+  )
+  assert_eq(
+    @shellwords.Command::new("rem").arg("x").render(@shellwords.Shell::Cmd),
+    "\"rem\" x",
+  )
+}
+
+///|
 test "command: render_redirect quotes the target" {
   let cmd = @shellwords.Command::new("moon").arg("test")
   assert_eq(
     cmd.render_redirect(@shellwords.Shell::Posix, "out file.log"),
     "moon test > 'out file.log'",
+  )
+  assert_eq(
+    cmd.render_redirect(@shellwords.Shell::Cmd, "out&log.txt"),
+    "moon test > \"out&log.txt\"",
+  )
+  assert_eq(
+    cmd.render_redirect(@shellwords.Shell::PowerShell, "out file.log"),
+    "& 'moon' test > 'out file.log'",
+  )
+  // PowerShell resolves redirection targets as provider wildcards even when
+  // quoted, so wildcard characters need a literal-path cmdlet.
+  assert_eq(
+    @shellwords.Command::new("Write-Output")
+    .arg("HELLO")
+    .render_redirect(@shellwords.Shell::PowerShell, "a[b].txt"),
+    "& 'Write-Output' HELLO | Out-File -LiteralPath 'a[b].txt'",
+  )
+  assert_eq(
+    @shellwords.Command::new("Write-Output")
+    .arg("HELLO")
+    .render_redirect(@shellwords.Shell::PowerShell, "a*b.txt"),
+    "& 'Write-Output' HELLO | Out-File -LiteralPath 'a*b.txt'",
   )
 }
 

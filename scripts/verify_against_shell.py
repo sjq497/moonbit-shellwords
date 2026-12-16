@@ -3,8 +3,11 @@
 
 The script asks the MoonBit CLI for the quoted form of every entry in a
 hand-picked corpus, feeds that form to a real shell, and compares the bytes the
-shell produced with the original value. Cases that the shell reproduces exactly
-are written to ``verified_cases.mbt`` as a table driven MoonBit test, together
+shell produced with the original value. On the PowerShell side the quoted form
+is bound to a PowerShell function parameter (language-level quoting); native
+executable argument marshaling is covered only by the documented Windows
+PowerShell 5.1 limitation in README.md. Cases that reproduce exactly are
+written to ``verified_cases_test.mbt`` as a table driven MoonBit test, together
 with the tool versions that were used, so the check stays reproducible.
 
 This file must stay UTF-8: the corpus contains CJK text and an emoji, and
@@ -17,8 +20,8 @@ Usage (from the repository root):
 
 Environment overrides:
 
-    SHELLWORDS_BASH   path to a POSIX shell   (default: bash)
-    SHELLWORDS_PWSH   path to PowerShell      (default: powershell on Windows)
+    SHELLWORDS_BASH   path to a POSIX shell   (default: bash / Git Bash)
+    SHELLWORDS_PWSH   path to PowerShell      (default: pwsh, or Windows PowerShell on Windows)
 """
 
 from __future__ import annotations
@@ -26,6 +29,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -33,17 +37,41 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUTPUT = os.path.join(ROOT, "verified_cases_test.mbt")
 
-BASH = os.environ.get("SHELLWORDS_BASH", "bash")
-PWSH = os.environ.get(
-    "SHELLWORDS_PWSH",
-    os.path.join(
-        os.environ.get("SystemRoot", r"C:\Windows"),
-        "System32",
-        "WindowsPowerShell",
-        "v1.0",
-        "powershell.exe",
-    ),
-)
+
+def default_bash() -> str:
+    override = os.environ.get("SHELLWORDS_BASH")
+    if override:
+        return override
+    if os.name == "nt":
+        program_files = os.environ.get("ProgramFiles", r"C:\Program Files")
+        candidates = [
+            os.path.join(program_files, "Git", "bin", "bash.exe"),
+            os.path.join(program_files, "Git", "usr", "bin", "bash.exe"),
+            shutil.which("bash") or "",
+        ]
+        for candidate in candidates:
+            if candidate and os.path.exists(candidate):
+                return candidate
+    return shutil.which("bash") or "bash"
+
+
+def default_pwsh() -> str:
+    override = os.environ.get("SHELLWORDS_PWSH")
+    if override:
+        return override
+    if os.name == "nt":
+        return os.path.join(
+            os.environ.get("SystemRoot", r"C:\Windows"),
+            "System32",
+            "WindowsPowerShell",
+            "v1.0",
+            "powershell.exe",
+        )
+    return shutil.which("pwsh") or "pwsh"
+
+
+BASH = default_bash()
+PWSH = default_pwsh()
 
 # Values chosen to hit every branch of the quoting rules: blanks, quotes,
 # backslash runs, shell metacharacters, control characters and non-ASCII text.
@@ -92,6 +120,25 @@ CORPUS = [
     "quote'and\"mix",
     "semi;colon&amp|pipe",
     "  ",
+    # Embedded quotes combined with cmd.exe metacharacters/whitespace.
+    'x"y',
+    'a"b&echo INJECTED',
+    'a"b^c',
+    'a"b>out.txt',
+    'a"b<c',
+    'a"b(1)',
+    'x" "y z',
+    "a b\\",
+    "a b\\\\",
+    # PowerShell argument-mode values that could bind as numbers.
+    "123",
+    ".5",
+    "1e3",
+    "0x10",
+    "1kb",
+    # PowerShell also treats smart single quotes as string delimiters.
+    "a\u2019b",
+    "a\u2019 ; Write-Output INJECTED; #",
 ]
 
 
@@ -124,13 +171,22 @@ def _write_script(suffix: str, body: str, encoding: str = "utf-8") -> str:
 
 
 def bash_roundtrip(quoted: str, shell_executable: str) -> bytes:
-    """Let a POSIX shell expand ``quoted`` and return the resulting bytes."""
+    """Let a POSIX shell expand ``quoted`` as exactly one argument."""
     script = _write_script(
         ".sh",
-        "#!/bin/sh\nprintf %s " + quoted + " | base64 | tr -d '\\n'\n",
+        "#!/bin/sh\n"
+        "set -- " + quoted + "\n"
+        "if [ \"$#\" -ne 1 ]; then echo \"ARGC=$#\" >&2; exit 3; fi\n"
+        "printf %s \"$1\" | base64 | tr -d '\\n'\n",
     )
+    env = os.environ.copy()
+    if os.path.isfile(shell_executable):
+        shell_dir = os.path.dirname(os.path.abspath(shell_executable))
+        env["PATH"] = shell_dir + os.pathsep + env.get("PATH", "")
     try:
-        completed = subprocess.run([shell_executable, script], capture_output=True)
+        completed = subprocess.run(
+            [shell_executable, script], capture_output=True, env=env
+        )
     finally:
         os.unlink(script)
     if completed.returncode != 0:
@@ -140,15 +196,20 @@ def bash_roundtrip(quoted: str, shell_executable: str) -> bytes:
 
 
 POWERSHELL_PROBE = """\
-# Argument-position oracle: the quoted form is pasted as the arguments of a
-# function, exactly where a real command line would put it. A value such as -n
-# must arrive as one string argument, not bind to a parameter.
+# Language-level argument oracle: the quoted form is pasted as the arguments of
+# a PowerShell function. It checks PowerShell string literal semantics (single
+# argument, string type, no injection), not Windows PowerShell 5.1 native
+# executable argument marshaling.
 function __shellwords_probe {
-  param([Parameter(ValueFromRemainingArguments = $true)][string[]] $rest)
+  param([Parameter(ValueFromRemainingArguments = $true)][object[]] $rest)
   if ($null -eq $rest) { $rest = @() }
   Write-Output ("COUNT=" + $rest.Count)
   foreach ($item in $rest) {
     if ($null -eq $item) { $item = "" }
+    if (-not ($item -is [string])) {
+      Write-Output ("TYPE=" + $item.GetType().FullName)
+      exit 3
+    }
     Write-Output ([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($item)))
   }
 }
@@ -157,11 +218,12 @@ __shellwords_probe <QUOTED>
 
 
 def powershell_roundtrip(quoted: str, shell_executable: str) -> list[str] | None:
-    """Return the argv PowerShell hands to a command for ``quoted``.
+    """Return the PowerShell parameters bound for ``quoted``.
 
-    The quoted form is placed in *argument position* (not in an expression), so
-    parameter binding and array expansion behave like a real command line.
-    Returns ``None`` when PowerShell rejects the form outright.
+    The quoted form is placed in PowerShell command argument position, so
+    parameter binding and array expansion behave like a real script call. A
+    value that binds as a number instead of a string is rejected. Returns
+    ``None`` when PowerShell rejects the form outright.
     """
     script = _write_script(
         ".ps1",
@@ -186,7 +248,15 @@ def powershell_roundtrip(quoted: str, shell_executable: str) -> list[str] | None
     if not lines or not lines[0].startswith("COUNT="):
         return None
     count = int(lines[0].split("=", 1)[1])
-    values = [base64.b64decode(line).decode("utf-8") for line in lines[1:]]
+    values: list[str] = []
+    for line in lines[1:]:
+        if line.startswith("TYPE="):
+            sys.stderr.write(f"PowerShell bound a non-string value: {line}\n")
+            return None
+        try:
+            values.append(base64.b64decode(line).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return None
     if len(values) != count:
         return None
     return values
@@ -215,7 +285,7 @@ def moon_literal(text: str) -> str:
             out.append("\\r")
         elif ch == "\t":
             out.append("\\t")
-        elif ord(ch) < 0x20:
+        elif ord(ch) < 0x20 or ord(ch) in (0x2028, 0x2029):
             out.append("\\u{%X}" % ord(ch))
         else:
             out.append(ch)
@@ -224,6 +294,11 @@ def moon_literal(text: str) -> str:
 
 
 def main() -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="backslashreplace")
+        except (AttributeError, ValueError):
+            pass
     posix_quoted = quote_with_cli("posix", CORPUS)
     powershell_quoted = quote_with_cli("powershell", CORPUS)
     cmd_quoted = quote_with_cli("cmd", CORPUS)
@@ -280,11 +355,14 @@ def render_table(rows, bash_version: str, pwsh_version: str) -> str:
         "// Every `posix` column below was produced by this library, expanded by a real",
         "// POSIX shell and compared byte for byte with the input value:",
         f"//   {bash_version}",
-        "// Every `powershell` column was pasted in argument position and read back",
-        "// from the receiving command's argv by:",
+        "// Every `powershell` column was pasted in PowerShell argument position and",
+        "// read back from a PowerShell function parameter (ValueFromRemainingArguments)",
+        "// by:",
         f"//   {pwsh_version}",
-        "// The `cmd` column follows the documented CreateProcess/MSVCRT argument",
-        "// parsing rules and is covered by the golden tests instead.",
+        "// This checks PowerShell language-level quoting, not Windows PowerShell 5.1",
+        "// native executable argument marshaling (see README.md).",
+        "// The `cmd` column follows the documented cmd.exe/MSVCRT rules and is covered",
+        "// by verify_cmd_argv.py against a real cmd.exe in CI.",
         "",
         "///|",
         "struct VerifiedCase {",
@@ -322,7 +400,7 @@ def render_table(rows, bash_version: str, pwsh_version: str) -> str:
         "}",
         "",
         "///|",
-        'test "verified: powershell quoting roundtrips through a real shell" {',
+        'test "verified: powershell quoting roundtrips through PowerShell parameter binding" {',
         "  for case in verified_cases {",
         "    if case.powershell_checked {",
         "      assert_eq(@shellwords.quote_powershell(case.input), case.powershell)",
