@@ -660,6 +660,37 @@ def main(argv: list[str] | None = None) -> int:
                     )
                 else:
                     print(f"OK   [{label}]")
+            # The redirect path is part of the same cmd line and must not break
+            # out through a quote embedded in the path either.
+            redirect_payload = 'x"&echo PWNED>pwned-redirect.txt&rem "'
+            redirect_marker = os.path.join(work, "pwned-redirect.txt")
+            for label, batch_mode in [
+                ("cmd redirect injection (direct)", False),
+                ("cmd redirect injection (batch)", True),
+            ]:
+                try:
+                    os.unlink(redirect_marker)
+                except OSError:
+                    pass
+                rendered = render_with_cli(
+                    "cmd",
+                    ["echo", "HELLO"],
+                    batch=batch_mode,
+                    redirect=redirect_payload,
+                )
+                if batch_mode:
+                    completed = run_cmd(rendered, work, os.environ.copy())
+                else:
+                    completed = run_cmd_direct(rendered, work, os.environ.copy())
+                if os.path.exists(redirect_marker):
+                    fail(
+                        label,
+                        f"redirect payload executed a side effect; "
+                        f"rendered={rendered!r} stdout={completed.stdout[:200]!r} "
+                        f"stderr={completed.stderr[:200]!r}",
+                    )
+                else:
+                    print(f"OK   [{label}]")
             for label, ps_exe in powershells:
                 for program in ["if", "@foo"]:
                     rendered = render_with_cli("powershell", [program, "ARG"])

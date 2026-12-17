@@ -168,7 +168,9 @@ pub fn ShellProfile::parse(text : String) -> ShellProfile? {
     | "ps5"
     | "winps"
     | "windowspowershell"
-    | "windows powershell" => Some(PowerShell5)
+    | "windows powershell"
+    | "windows powershell 5"
+    | "windows powershell 5.1" => Some(PowerShell5)
     "pwsh7" | "pwsh" | "pwsh 7" | "powershell7" | "powershell 7" | "ps7" =>
       Some(Pwsh7)
     _ => None
@@ -182,51 +184,108 @@ pub fn all_profiles() -> Array[ShellProfile] {
 }
 
 ///|
+/// Whether `text` contains a `/` or `\` path separator.
+fn has_path_separator(text : String) -> Bool {
+  for c in text {
+    if c == '/' || c == '\\' {
+      return true
+    }
+  }
+  false
+}
+
+///|
 /// Short table of accepted aliases, used by the command line interface.
 ///
 /// Also accepts executable paths (`/bin/zsh`, `powershell.exe`,
-/// `C:\Program Files\PowerShell\7\pwsh.exe`) and family aliases.
+/// `C:\Program Files\PowerShell\7\pwsh.exe`) and family aliases. Path inputs
+/// only match unambiguous executable names, so `/usr/bin/ps` is not mistaken
+/// for PowerShell.
 pub fn Shell::parse(text : String) -> Shell? {
-  match normalize_shell_token(text) {
-    "posix"
-    | "sh"
-    | "shell"
-    | "bash"
-    | "dash"
-    | "zsh"
-    | "ksh"
-    | "ksh93"
-    | "mksh"
-    | "git-bash"
-    | "git bash"
-    | "gitbash"
-    | "git_bash"
-    | "gitforwindows"
-    | "git for windows"
-    | "msys"
-    | "msys2"
-    | "ucrt64"
-    | "clang64"
-    | "clangarm64" => Some(Posix)
-    "cmd" | "cmdline" | "windows" | "win" => Some(Cmd)
-    "powershell"
-    | "pwsh"
-    | "ps"
-    | "ps1"
-    | "ps5"
-    | "powershell5"
-    | "powershell5.1"
-    | "powershell 5"
-    | "powershell 5.1"
-    | "pwsh7"
-    | "pwsh 7"
-    | "powershell7"
-    | "powershell 7"
-    | "ps7"
-    | "winps"
-    | "windowspowershell"
-    | "windows powershell" => Some(PowerShell)
-    _ => None
+  let raw = text.trim().to_owned()
+  let token = normalize_shell_token(raw)
+  if has_path_separator(raw) {
+    match token {
+      "posix"
+      | "sh"
+      | "bash"
+      | "dash"
+      | "zsh"
+      | "ksh"
+      | "ksh93"
+      | "mksh"
+      | "git-bash"
+      | "git bash"
+      | "gitbash"
+      | "git_bash"
+      | "msys"
+      | "msys2"
+      | "ucrt64"
+      | "clang64"
+      | "clangarm64" => Some(Posix)
+      "cmd" | "cmdline" => Some(Cmd)
+      "powershell"
+      | "pwsh"
+      | "ps5"
+      | "powershell5"
+      | "powershell5.1"
+      | "powershell 5"
+      | "powershell 5.1"
+      | "pwsh7"
+      | "pwsh 7"
+      | "powershell7"
+      | "powershell 7"
+      | "winps"
+      | "windowspowershell"
+      | "windows powershell"
+      | "windows powershell 5"
+      | "windows powershell 5.1" => Some(PowerShell)
+      _ => None
+    }
+  } else {
+    match token {
+      "posix"
+      | "sh"
+      | "shell"
+      | "bash"
+      | "dash"
+      | "zsh"
+      | "ksh"
+      | "ksh93"
+      | "mksh"
+      | "git-bash"
+      | "git bash"
+      | "gitbash"
+      | "git_bash"
+      | "gitforwindows"
+      | "git for windows"
+      | "msys"
+      | "msys2"
+      | "ucrt64"
+      | "clang64"
+      | "clangarm64" => Some(Posix)
+      "cmd" | "cmdline" | "windows" | "win" => Some(Cmd)
+      "powershell"
+      | "pwsh"
+      | "ps"
+      | "ps1"
+      | "ps5"
+      | "powershell5"
+      | "powershell5.1"
+      | "powershell 5"
+      | "powershell 5.1"
+      | "pwsh7"
+      | "pwsh 7"
+      | "powershell7"
+      | "powershell 7"
+      | "ps7"
+      | "winps"
+      | "windowspowershell"
+      | "windows powershell"
+      | "windows powershell 5"
+      | "windows powershell 5.1" => Some(PowerShell)
+      _ => None
+    }
   }
 }
 
@@ -267,15 +326,26 @@ pub fn Shell::quote(self : Shell, value : String) -> String {
 /// The first element is rendered for command position (reserved words,
 /// assignment-shaped words, cmd syntax words and PowerShell call operator),
 /// and the remaining elements use `quote`. An empty argv renders as an empty
-/// string. This is the same renderer used by `Command::render`.
+/// string. For `Cmd`, CR/LF in any element returns a harmless `rem` line
+/// (fail-closed); use `try_join` for a structured `CmdLineBreak` error. This
+/// is the same renderer used by `Command::render`.
 pub fn Shell::join(self : Shell, args : Array[String]) -> String {
   render_argv(self, args)
 }
 
 ///|
 /// Join argument fragments only, without treating the first element as a
-/// program name. Useful when composing an argument list by hand.
+/// program name. Useful when composing an argument list by hand. For `Cmd`,
+/// CR/LF in any fragment returns a harmless `rem` line (fail-closed); use
+/// `try_join` or `Command::try_render_mode` for checked rendering.
 pub fn Shell::join_args(self : Shell, args : Array[String]) -> String {
+  if self == Cmd {
+    for arg in args {
+      if contains_cmd_line_break(arg) {
+        return cmd_line_break_rem
+      }
+    }
+  }
   let parts : Array[String] = []
   for arg in args {
     parts.push(self.quote(arg))

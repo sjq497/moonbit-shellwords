@@ -380,6 +380,13 @@ test "cli: --shell=NAME and --redirect=PATH forms" {
   )
   let auto = parse_flags(["--shell", "auto", "x"]).unwrap()
   assert_eq(auto.flags.shell, Some("auto"))
+  // Full paths only accept unambiguous shell executable names.
+  assert_eq(
+    parse_error(["--shell", "/usr/bin/ps", "x"]),
+    "unknown shell: /usr/bin/ps",
+  )
+  let pwsh_path = parse_flags(["--shell", "/usr/bin/pwsh", "x"]).unwrap()
+  assert_eq(pwsh_path.flags.shell, Some("/usr/bin/pwsh"))
 }
 
 ///|

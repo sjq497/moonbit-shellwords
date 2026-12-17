@@ -53,6 +53,12 @@ jobs:
       - name: moon test --release
         run: moon test --target all --release
 
+      - name: moon test CLI package
+        run: moon test cmd/main --target all
+
+      - name: moon test CLI package --release
+        run: moon test cmd/main --target all --release
+
   example:
     name: build and run the example
     runs-on: ubuntu-latest

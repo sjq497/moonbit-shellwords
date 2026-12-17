@@ -106,6 +106,10 @@ fn contains_cmd_line_break(value : String) -> Bool {
 }
 
 ///|
+/// Harmless no-op line returned by unchecked Cmd renderers when given CR/LF.
+let cmd_line_break_rem : String = "rem shellwords: CR/LF is not valid in a cmd.exe command line"
+
+///|
 fn contains_powershell_smart_quote(value : String) -> Bool {
   for c in value {
     let code = c.to_int()
@@ -310,6 +314,16 @@ fn render_command_parts(
   program : String,
   args : Array[String],
 ) -> String {
+  if shell == Cmd {
+    if contains_cmd_line_break(program) {
+      return cmd_line_break_rem
+    }
+    for arg in args {
+      if contains_cmd_line_break(arg) {
+        return cmd_line_break_rem
+      }
+    }
+  }
   let parts : Array[String] = [render_program(shell, program)]
   for arg in args {
     parts.push(shell.quote(arg))
@@ -347,6 +361,10 @@ fn append_output_redirect(
   shell : Shell,
   path : String,
 ) -> String {
+  if shell == Cmd &&
+    (contains_cmd_line_break(path) || command == cmd_line_break_rem) {
+    return cmd_line_break_rem
+  }
   let quoted_path = shell.quote(path)
   match shell {
     PowerShell =>
@@ -468,13 +486,18 @@ fn render_powershell_native_command(
 /// For native `.exe` invocations with PowerShell 5.1/7+ argument-marshaling
 /// compensation, use `render_powershell_native` (see its documented platform
 /// limits). To reject NUL inputs before rendering, use `try_render`.
+///
+/// For `Cmd`, CR/LF in the program or an argument returns a harmless `rem`
+/// line (fail-closed) because cmd.exe would otherwise start a new command
+/// line even inside quotes. `try_render_mode` reports `CmdLineBreak` instead.
 pub fn Command::render(self : Command, shell : Shell) -> String {
   render_command_parts(shell, self.program, self.args)
 }
 
 ///|
 /// Render the command and append an output redirection for `path`, quoted for
-/// `shell`. Useful when generating shell snippets.
+/// `shell`. Useful when generating shell snippets. For `Cmd`, CR/LF in the
+/// program, an argument or `path` returns a harmless `rem` line.
 pub fn Command::render_redirect(
   self : Command,
   shell : Shell,

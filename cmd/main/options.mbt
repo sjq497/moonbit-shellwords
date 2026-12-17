@@ -10,6 +10,7 @@ let usage : String =
   #|  shellwords join  [-s|--shell <target>] [-a|--all] [--json] [--] <program> [arg]...
   #|  shellwords render [-s|--shell <target>] [--native|--batch] [-r|--redirect <path>] [--] <program> [arg]...
   #|  shellwords help
+  #|  shellwords <subcommand> --help|-h
   #|
   #|Targets:
   #|  posix, sh, bash, dash, zsh, ksh, mksh, git-bash, msys2,

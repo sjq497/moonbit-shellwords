@@ -22,9 +22,10 @@ All notable changes to this project are documented here. The format follows
   program, argument or redirect path could start a new command line even inside
   double quotes. `Command::try_render_mode`/`try_render` and
   `Shell::try_join` now return `RenderError::CmdLineBreak` for Cmd targets;
-  unchecked `render_cmd_batch` returns a harmless `rem` line and
-  `quote_cmd_batch` strips CR/LF. CLI `render --shell cmd`, `join --shell cmd`
-  and `join --all` reject these inputs with exit code 1.
+  unchecked `Command::render`/`render_redirect`, `Shell::join`/`join_args` and
+  `render_cmd_batch` return a harmless `rem` line, and `quote_cmd_batch`
+  strips CR/LF. CLI `render --shell cmd`, `join --shell cmd` and `join --all`
+  reject these inputs with exit code 1.
 
 ### Added
 
@@ -68,6 +69,13 @@ All notable changes to this project are documented here. The format follows
 - CLI `split "''"` again prints one blank line (one empty word) while blank
   input produces no output; `CliResult` carries an explicit `has_stdout` flag
   instead of inferring "no output" from an empty string.
+- `Shell::parse` no longer applies ambiguous short aliases to full paths:
+  `/usr/bin/ps` and `/usr/bin/win` are rejected, while unambiguous names such
+  as `/usr/bin/pwsh` and `C:\...\powershell.exe` still resolve. Added
+  `"Windows PowerShell 5.1"` profile/family aliases.
+- CI check jobs now run the 16 `cmd/main` in-process tests on all targets
+  (debug and release) in addition to the 85 library tests; README counts and
+  the `--help` usage line are synchronized.
 - README anchor/link fixes, refreshed API tables, 72-value verification corpus
   (all U+2018–U+201E smart quotes and `+`-prefixed numeric-looking values),
   and updated test/CI counts.

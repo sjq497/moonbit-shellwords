@@ -36,6 +36,10 @@ test "profile: concrete profiles map to quoting families" {
   let pwsh = @shellwords.ShellProfile::parse("pwsh.exe").unwrap()
   assert_eq(pwsh, @shellwords.ShellProfile::Pwsh7)
   assert_eq(pwsh.family(), @shellwords.Shell::PowerShell)
+  assert_eq(
+    @shellwords.ShellProfile::parse("Windows PowerShell 5.1"),
+    Some(@shellwords.ShellProfile::PowerShell5),
+  )
   assert_eq(@shellwords.ShellProfile::parse("fish"), None)
 }
 
@@ -65,6 +69,13 @@ test "profile: shell parser accepts paths and concrete aliases" {
   assert_eq(
     @shellwords.Shell::parse("C:\\Windows\\System32\\cmd.exe"),
     Some(@shellwords.Shell::Cmd),
+  )
+  // Ambiguous bare aliases are not applied to full paths.
+  assert_eq(@shellwords.Shell::parse("/usr/bin/ps"), None)
+  assert_eq(@shellwords.Shell::parse("/usr/bin/win"), None)
+  assert_eq(
+    @shellwords.Shell::parse("/usr/bin/pwsh"),
+    Some(@shellwords.Shell::PowerShell),
   )
   assert_eq(@shellwords.Shell::parse("auto"), None)
   assert_eq(@shellwords.Shell::PowerShell.supports_native(), true)
@@ -208,6 +219,27 @@ test "cmd checked rendering rejects CR/LF command injection" {
   assert_eq(
     @shellwords.Shell::Posix.try_join(["echo", "a\nb"]),
     Ok("echo 'a\nb'"),
+  )
+  // Unchecked Cmd renderers also fail closed instead of emitting CR/LF.
+  let rem_render = "rem shellwords: CR/LF is not valid in a cmd.exe command line"
+  let hostile = @shellwords.Command::new("@x\"\r\npwned\r\nrem ").arg("ARG")
+  assert_eq(hostile.render(@shellwords.Shell::Cmd), rem_render)
+  assert_eq(
+    hostile.render_cmd_batch(),
+    "rem shellwords: CR/LF is not valid in a batch file",
+  )
+  assert_eq(
+    @shellwords.Command::new("echo").render_redirect(
+      @shellwords.Shell::Cmd,
+      "out\npwned.txt",
+    ),
+    rem_render,
+  )
+  assert_eq(@shellwords.Shell::Cmd.join(["echo", "a\npwned"]), rem_render)
+  assert_eq(@shellwords.Shell::Cmd.join_args(["echo", "a\npwned"]), rem_render)
+  assert_eq(
+    @shellwords.Shell::Posix.join(["echo", "a\npwned"]),
+    "echo 'a\npwned'",
   )
 }
 
