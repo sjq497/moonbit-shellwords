@@ -14,8 +14,10 @@ permissions:
 
 env:
   # Linux/macOS verification jobs use PowerShell 7 (`pwsh`). The Windows
-  # cmd-verification job overrides this to check Windows PowerShell 5.1 too.
+  # cmd-verification job checks Windows PowerShell 5.1 too.
   SHELLWORDS_PWSH: pwsh
+  # The setup action only accepts channels (latest/nightly/pre-release); the
+  # locally verified toolchain is recorded in README.md and printed per job.
 
 jobs:
   check:
@@ -26,16 +28,15 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Install MoonBit toolchain
         uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
+        with:
+          version: latest
 
       - name: moon version
         run: moon version --all
-
-      - name: moon update
-        run: moon update
 
       - name: moon check (warnings are errors)
         run: moon check --deny-warn
@@ -56,10 +57,12 @@ jobs:
     name: build and run the example
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Install MoonBit toolchain
         uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
+        with:
+          version: latest
 
       - name: moon build
         run: moon build --target all
@@ -74,6 +77,8 @@ jobs:
           test "$(moon run --target js cmd/main -- quote --all 'a b' | sed -n '1p')" = "posix: 'a b'"
           moon run cmd/main -- render --shell cmd --batch -- python -c "print('%PATH%')" | grep -F "%%PATH%%"
           if moon run cmd/main -- render --shell posix --native prog >/dev/null 2>&1; then exit 1; fi
+          if moon run cmd/main -- quote "a b" >/dev/null 2>&1; then exit 1; fi
+          test "$(SHELLWORDS_SHELL=cmd moon run cmd/main -- quote 'a b')" = '"a b"'
 
       - name: run the documented example
         run: |
@@ -84,10 +89,12 @@ jobs:
     name: coverage gate
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Install MoonBit toolchain
         uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
+        with:
+          version: latest
 
       - name: moon test with instrumentation
         run: moon test --enable-coverage
@@ -98,15 +105,17 @@ jobs:
           grep -F "fully covered" coverage.txt
 
   shell-verification:
-    name: verify quoting against real shells
+    name: verify quoting against real shells (Linux)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Install MoonBit toolchain
         uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
+        with:
+          version: latest
 
-      - name: compare with bash and pwsh (no file writes)
+      - name: compare with bash and pwsh 7 (no file writes)
         run: python3 scripts/verify_against_shell.py --check
 
       - name: install extra POSIX shells
@@ -121,22 +130,41 @@ jobs:
           done
 
       - name: compare quoting across all POSIX shells
-        run: python3 scripts/verify_posix_shells.py
+        run: python3 scripts/verify_posix_shells.py --require bash,dash,zsh,ksh,mksh
 
       - name: verify command rendering and native argv across shells
-        run: python3 scripts/verify_render_argv.py
+        run: python3 scripts/verify_render_argv.py --require-posix --require-pwsh
 
       - name: generated table must still build
         run: moon test --target wasm
 
-  cmd-verification:
-    name: verify cmd.exe and Windows PowerShell 5.1 quoting
-    runs-on: windows-latest
+  macos-shell-verification:
+    name: verify quoting against real shells (macOS)
+    runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Install MoonBit toolchain
         uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
+        with:
+          version: latest
+
+      - name: compare quoting across macOS bash/zsh/sh
+        run: python3 scripts/verify_posix_shells.py --require bash,zsh,sh
+
+      - name: verify command rendering with macOS shells
+        run: python3 scripts/verify_render_argv.py --require-posix
+
+  cmd-verification:
+    name: verify cmd.exe and PowerShell 5.1/7+ quoting
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Install MoonBit toolchain
+        uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
+        with:
+          version: latest
 
       - name: compare with a real cmd.exe argv parser
         run: python scripts/verify_cmd_argv.py
@@ -147,7 +175,40 @@ jobs:
         run: python scripts/verify_against_shell.py --check
 
       - name: compare POSIX shells available on Windows (Git Bash/dash)
-        run: python scripts/verify_posix_shells.py
+        run: python scripts/verify_posix_shells.py --require bash,dash,sh
 
-      - name: verify command rendering and native argv on Windows
-        run: python scripts/verify_render_argv.py
+      - name: verify command rendering, native argv and injection regressions
+        run: python scripts/verify_render_argv.py --require-posix --require-pwsh --require-powershell5
+
+  package:
+    name: package archive smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Install MoonBit toolchain
+        uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
+        with:
+          version: latest
+
+      - name: build and inspect the package archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          moon package
+          version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' moon.mod | head -n1)
+          archive="_build/publish/sjq497-shellwords-${version}.zip"
+          test -f "$archive"
+          unzip -l "$archive"
+          entries=$(unzip -Z1 "$archive")
+          if printf '%s\n' "$entries" | grep -E '(^|/)(_build|\.git|__pycache__)(/|$)|\.pyc$'; then
+            echo "archive contains build or VCS artifacts" >&2
+            exit 1
+          fi
+          package_dir=$(mktemp -d)
+          unzip -q "$archive" -d "$package_dir"
+          test -f "$package_dir/cmd/main/options.mbt"
+          test -f "$package_dir/cmd/main/json.mbt"
+          cd "$package_dir"
+          moon test --target wasm
+          moon run examples

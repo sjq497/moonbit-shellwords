@@ -2,6 +2,41 @@
 // the Windows/PowerShell native argument-marshaling boundary.
 
 ///|
+/// How a command line should be encoded for its target shell.
+#derive(Eq, Debug)
+pub(all) enum RenderMode {
+  /// Normal shell-language rendering: quote the program and every argument.
+  Language
+  /// PowerShell native-executable rendering that compensates for PowerShell
+  /// 5.1 and PowerShell 7+ argument marshaling. Requires [`Shell::PowerShell`].
+  Native
+  /// `.bat`/`.cmd` batch-file rendering with `%` doubling and U+001A checks.
+  /// Requires [`Shell::Cmd`].
+  Batch
+}
+
+///|
+/// Canonical lowercase name of a render mode.
+pub fn RenderMode::name(self : RenderMode) -> String {
+  match self {
+    Language => "language"
+    Native => "native"
+    Batch => "batch"
+  }
+}
+
+///|
+/// Parse a render mode name (`language`, `native`, `batch`).
+pub fn RenderMode::parse(text : String) -> RenderMode? {
+  match text.trim().to_owned().to_lower() {
+    "language" | "default" => Some(Language)
+    "native" => Some(Native)
+    "batch" => Some(Batch)
+    _ => None
+  }
+}
+
+///|
 /// Why a command could not be rendered for an operating-system argv.
 #derive(Eq, Debug)
 pub(all) enum RenderError {
@@ -13,9 +48,14 @@ pub(all) enum RenderError {
   NulInPath
   /// A batch file cannot represent U+001A (Ctrl-Z) safely.
   BatchControlCharacter
+  /// CR or LF cannot appear in a `cmd.exe` command line: cmd.exe treats it as
+  /// a command separator even inside double quotes.
+  CmdLineBreak
   /// The input belongs to a documented PowerShell native-argument platform
   /// boundary (`%VAR%`, CR/LF, U+2018..U+201E or a literal `--%`).
   PowerShellNativeUnsupported
+  /// The requested [`RenderMode`] does not apply to the selected shell family.
+  UnsupportedMode(RenderMode, Shell)
 }
 
 ///|
@@ -26,8 +66,11 @@ pub fn RenderError::describe(self : RenderError) -> String {
     NulInArgument(index) => "NUL in argument \{index}"
     NulInPath => "NUL in redirect path"
     BatchControlCharacter => "U+001A is not representable in a batch file"
+    CmdLineBreak => "CR/LF is not representable in a cmd.exe command line"
     PowerShellNativeUnsupported =>
       "input is outside the PowerShell native portability boundary; use render_create_process for exact argv"
+    UnsupportedMode(mode, shell) =>
+      "\{mode.name()} mode is not supported by the \{shell.name()} shell family"
   }
 }
 
@@ -45,6 +88,17 @@ fn contains_nul(value : String) -> Bool {
 fn contains_batch_control_character(value : String) -> Bool {
   for c in value {
     if c.to_int() == 0x1A {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Whether `value` contains a character that ends a cmd.exe command line.
+fn contains_cmd_line_break(value : String) -> Bool {
+  for c in value {
+    if c == '\n' || c == '\r' {
       return true
     }
   }
@@ -178,6 +232,20 @@ fn is_posix_command_word(program : String) -> Bool {
 }
 
 ///|
+/// POSIX program names that zsh resolves as precommand modifiers even after
+/// ordinary quoting (`'noglob' cmd`, `'-' cmd`). Prefixing them with `command`
+/// forces lookup of an external executable named like the modifier. Builtins
+/// like `builtin`, `command` and `exec` are intentionally not in this list:
+/// `command` cannot bypass them portably, so they stay in the documented
+/// builtin-precedence boundary.
+fn is_posix_precommand_word(program : String) -> Bool {
+  match program {
+    "-" | "noglob" => true
+    _ => false
+  }
+}
+
+///|
 /// `cmd.exe` syntax words that swallow the rest of the line or fail to parse
 /// when used as a bare command name. A leading `@` is cmd's command-echo
 /// suppression prefix and must also be quoted in the program position.
@@ -197,17 +265,25 @@ fn is_cmd_reserved_word(program : String) -> Bool {
 /// not enough: POSIX reserved/assignment words, cmd syntax words, and
 /// PowerShell keywords/numeric expressions have special meaning in the first
 /// position of a command.
+///
+/// For POSIX, zsh precommand modifiers that are not portable shell builtins
+/// (`noglob`, `-`) are additionally prefixed with `command` because quoting
+/// alone does not stop zsh from treating them as modifiers.
 fn render_program(shell : Shell, program : String) -> String {
   match shell {
     Posix =>
-      if is_posix_command_word(program) {
+      if is_posix_precommand_word(program) {
+        "command " + quote_posix_always(program)
+      } else if is_posix_command_word(program) {
         quote_posix_always(program)
       } else {
         quote_posix(program)
       }
     Cmd =>
       if is_cmd_reserved_word(program) {
-        quote_windows_always(program)
+        // Must use the cmd-aware caret layer: MSVCRT-only quotes let an
+        // embedded `"` end cmd's quoted region and expose `&` as a separator.
+        quote_cmd_always(program)
       } else {
         quote_cmd(program)
       }
@@ -446,10 +522,11 @@ pub fn Command::render_create_process(self : Command) -> String {
 /// Every `%` in the program, arguments and redirect path is doubled so batch
 /// percent expansion yields the original value. Use
 /// `setlocal DisableDelayedExpansion` in the batch file if any value contains
-/// `!`. U+001A (Ctrl-Z) is a line/command separator in batch files and is not
-/// representable safely; this unchecked renderer returns a harmless `rem`
-/// line when it encounters U+001A. Use `try_render(shell=Cmd, batch=true)` to
-/// detect the condition as `RenderError::BatchControlCharacter`.
+/// `!`. U+001A (Ctrl-Z) and CR/LF are line/command separators in batch files
+/// and are not representable safely; this unchecked renderer returns a
+/// harmless `rem` line when it encounters them. Use
+/// `try_render_mode(shell=Cmd, mode=Batch)` to detect the condition as
+/// `RenderError::BatchControlCharacter` or `RenderError::CmdLineBreak`.
 pub fn Command::render_cmd_batch(self : Command, redirect? : String) -> String {
   if contains_batch_control_character(self.program) {
     return "rem shellwords: U+001A is not valid in a batch file"
@@ -463,6 +540,21 @@ pub fn Command::render_cmd_batch(self : Command, redirect? : String) -> String {
     Some(path) =>
       if contains_batch_control_character(path) {
         return "rem shellwords: U+001A is not valid in a batch file"
+      }
+    None => ()
+  }
+  if contains_cmd_line_break(self.program) {
+    return "rem shellwords: CR/LF is not valid in a batch file"
+  }
+  for arg in self.args {
+    if contains_cmd_line_break(arg) {
+      return "rem shellwords: CR/LF is not valid in a batch file"
+    }
+  }
+  match redirect {
+    Some(path) =>
+      if contains_cmd_line_break(path) {
+        return "rem shellwords: CR/LF is not valid in a batch file"
       }
     None => ()
   }
@@ -502,29 +594,25 @@ pub fn Command::render_powershell_native(
 }
 
 ///|
-/// Checked rendering API: rejects U+0000, batch U+001A, and inputs outside the
-/// PowerShell native portability contract before producing a command line.
+/// Strict checked rendering API: choose one explicit [`RenderMode`] and reject
+/// values that cannot be represented safely.
 ///
-/// `native` applies only when `shell` is `Shell::PowerShell`; when true it
-/// selects the cross-version native-executable renderer. `batch` applies only
-/// when `shell` is `Shell::Cmd`; when true it selects batch-file percent
-/// escaping. When both flags are true, Cmd selects batch and PowerShell
-/// selects native; other shells use their normal renderer. `redirect` appends
-/// an output redirection using the same literal-path rules as
-/// `render_redirect`. The CLI rejects combinations that mix these modes with
-/// unrelated shells.
-pub fn Command::try_render(
+/// `Language` works for every shell family; `Native` requires
+/// `Shell::PowerShell`; `Batch` requires `Shell::Cmd`. Invalid combinations
+/// return [`RenderError::UnsupportedMode`] instead of silently falling back to
+/// another mode. NUL, batch U+001A and PowerShell native boundary checks are
+/// applied before any command line is returned.
+pub fn Command::try_render_mode(
   self : Command,
   shell : Shell,
+  mode : RenderMode,
   redirect? : String,
-  native? : Bool,
-  batch? : Bool,
 ) -> Result[String, RenderError] {
   match check_program_and_args(self.program, self.args) {
     Err(error) => return Err(error)
     Ok(_) => ()
   }
-  let redirect_path = match redirect {
+  let redirect_value = match redirect {
     Some(path) => {
       if contains_nul(path) {
         return Err(NulInPath)
@@ -533,6 +621,100 @@ pub fn Command::try_render(
     }
     None => None
   }
+  if shell == Cmd {
+    if contains_cmd_line_break(self.program) {
+      return Err(CmdLineBreak)
+    }
+    for arg in self.args {
+      if contains_cmd_line_break(arg) {
+        return Err(CmdLineBreak)
+      }
+    }
+    match redirect_value {
+      Some(path) =>
+        if contains_cmd_line_break(path) {
+          return Err(CmdLineBreak)
+        }
+      None => ()
+    }
+  }
+  match mode {
+    Language => ()
+    Native => {
+      if !shell.supports_native() {
+        return Err(UnsupportedMode(mode, shell))
+      }
+      if self.program == "--%" {
+        return Err(PowerShellNativeUnsupported)
+      }
+      for arg in self.args {
+        if is_powershell_native_unsupported_arg(arg) {
+          return Err(PowerShellNativeUnsupported)
+        }
+      }
+    }
+    Batch => {
+      if !shell.supports_batch() {
+        return Err(UnsupportedMode(mode, shell))
+      }
+      if contains_batch_control_character(self.program) {
+        return Err(BatchControlCharacter)
+      }
+      for arg in self.args {
+        if contains_batch_control_character(arg) {
+          return Err(BatchControlCharacter)
+        }
+      }
+      match redirect_value {
+        Some(path) =>
+          if contains_batch_control_character(path) {
+            return Err(BatchControlCharacter)
+          }
+        None => ()
+      }
+    }
+  }
+  let command = match mode {
+    Batch =>
+      match redirect_value {
+        Some(path) => self.render_cmd_batch(redirect=path)
+        None => self.render_cmd_batch()
+      }
+    Native => render_powershell_native_command(self.program, self.args)
+    Language => render_command_parts(shell, self.program, self.args)
+  }
+  match mode {
+    Batch => Ok(command)
+    _ =>
+      match redirect_value {
+        Some(path) => Ok(append_output_redirect(command, shell, path))
+        None => Ok(command)
+      }
+  }
+}
+
+///|
+/// Checked rendering API retained for compatibility: rejects U+0000, batch
+/// U+001A, and inputs outside the PowerShell native portability contract
+/// before producing a command line.
+///
+/// `native` applies only when `shell` is `Shell::PowerShell`; when true it
+/// selects the cross-version native-executable renderer. `batch` applies only
+/// when `shell` is `Shell::Cmd`; when true it selects batch-file percent
+/// escaping. When both flags are true, Cmd selects batch and PowerShell
+/// selects native; other shells use their normal renderer. `redirect` appends
+/// an output redirection using the same literal-path rules as
+/// `render_redirect`.
+///
+/// New code with an explicit mode should use [`Command::try_render_mode`],
+/// which rejects mismatched shell/mode pairs instead of falling back.
+pub fn Command::try_render(
+  self : Command,
+  shell : Shell,
+  redirect? : String,
+  native? : Bool,
+  batch? : Bool,
+) -> Result[String, RenderError] {
   let use_native = match native {
     Some(value) => value
     None => false
@@ -541,52 +723,12 @@ pub fn Command::try_render(
     Some(value) => value
     None => false
   }
-  let redirect_value = match redirect_path {
-    Some(path) => Some(path)
-    None => None
-  }
-  if use_native && shell == PowerShell {
-    if self.program == "--%" {
-      return Err(PowerShellNativeUnsupported)
-    }
-    for arg in self.args {
-      if is_powershell_native_unsupported_arg(arg) {
-        return Err(PowerShellNativeUnsupported)
-      }
-    }
-  }
-  if use_batch && shell == Cmd {
-    if contains_batch_control_character(self.program) {
-      return Err(BatchControlCharacter)
-    }
-    for arg in self.args {
-      if contains_batch_control_character(arg) {
-        return Err(BatchControlCharacter)
-      }
-    }
-    match redirect_value {
-      Some(path) =>
-        if contains_batch_control_character(path) {
-          return Err(BatchControlCharacter)
-        }
-      None => ()
-    }
-  }
-  let result = if use_batch && shell == Cmd {
-    match redirect_value {
-      Some(path) => self.render_cmd_batch(redirect=path)
-      None => self.render_cmd_batch()
-    }
+  let mode = if use_batch && shell == Cmd {
+    Batch
+  } else if use_native && shell == PowerShell {
+    Native
   } else {
-    let command = if use_native && shell == PowerShell {
-      render_powershell_native_command(self.program, self.args)
-    } else {
-      render_command_parts(shell, self.program, self.args)
-    }
-    match redirect_value {
-      Some(path) => append_output_redirect(command, shell, path)
-      None => command
-    }
+    Language
   }
-  Ok(result)
+  self.try_render_mode(shell, mode, redirect?)
 }

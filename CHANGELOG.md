@@ -4,6 +4,79 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-17
+
+### Security
+
+- Fixed command injection at the `cmd.exe` program position: program names
+  starting with `@` (and `if`/`for`/`rem`) used MSVCRT-only quoting, so an
+  embedded ASCII `"` could end cmd's quoted region and expose a trailing `&`
+  command (for example `@x"&echo PWNED&rem "`). Program-position quoting now
+  uses the cmd-aware caret layer, covering both direct `cmd.exe /c` and
+  `.bat`/`.cmd` batch rendering, with real `cmd.exe` injection regressions.
+- Removed the implicit POSIX default from the CLI. `quote`, `join` and
+  `render` now fail closed unless `--shell`, `SHELLWORDS_SHELL`, or an explicit
+  `--shell auto` selects a target, so POSIX-quoted output is never silently
+  pasted into cmd.exe or PowerShell.
+- Fixed `cmd.exe` CR/LF command injection in checked rendering: a newline in a
+  program, argument or redirect path could start a new command line even inside
+  double quotes. `Command::try_render_mode`/`try_render` now return
+  `RenderError::CmdLineBreak` for Cmd targets; unchecked `render_cmd_batch`
+  returns a harmless `rem` line and `quote_cmd_batch` strips CR/LF. CLI
+  `render --shell cmd` rejects these inputs with exit code 1.
+
+### Added
+
+- `ShellProfile` (`Sh`, `Bash`, `Dash`, `Zsh`, `Ksh`, `Mksh`, `GitBash`,
+  `Msys2`, `Cmd`, `PowerShell5`, `Pwsh7`) with `family`, `name`, `parse`,
+  `supports_native`, `supports_batch` and `all_profiles`.
+- `Shell::{supports_native, supports_batch}`; `Shell::parse` now accepts
+  concrete profile aliases and executable paths (`/bin/zsh`, `pwsh.exe`,
+  `C:\Windows\System32\cmd.exe`).
+- `RenderMode::{Language, Native, Batch}` and strict
+  `Command::try_render_mode`; mismatched shell/mode pairs return
+  `RenderError::UnsupportedMode`. The CLI uses this API directly, while the
+  legacy `Command::try_render` keeps its documented precedence behavior.
+- CLI `--shell auto` with best-effort environment detection (`SHELL`,
+  `MSYSTEM`, `PSModulePath`, `PROMPT`, `ComSpec`), `SHELLWORDS_SHELL` override,
+  `--shell=NAME`, `--redirect=PATH`, and `--help` / `-h` before positionals.
+- CLI is split into `main.mbt` (pure `run_text -> CliResult` pipeline),
+  `options.mbt` (parsing, target resolution and auto detection) and `json.mbt`.
+  All output/exit-code paths are covered by in-process tests.
+- CI adds a macOS real-shell job, Linux PowerShell 7 render/native checks,
+  strict `--require*` flags, and a package archive smoke-test job. Real-shell
+  verifiers now print shell versions and accept `--require` lists.
+
+### Fixed
+
+- zsh program-position modifiers `noglob` and `-`: quoting alone still made
+  zsh treat them as precommand modifiers, so the renderer now emits
+  `command 'noglob' …` / `command '-' …` to force external executable lookup.
+  Other shell builtins (`builtin`, `command`, `exec`, bash `%`) remain in the
+  documented builtin-precedence boundary.
+- `scripts/verify_render_argv.py` now discovers PowerShell 7+ (`pwsh`) on
+  Linux/macOS instead of silently skipping all PowerShell render/native tests;
+  it also exercises pwsh 7.3+ default, `Legacy` and `Standard` native argument
+  passing modes, and asserts CLI rejection of cmd CR/LF injection payloads.
+- `scripts/verify_posix_shells.py` prefers real Git/MSYS/Cygwin runtimes on
+  Windows and filters the WSL `bash.exe` launcher, prints each shell version,
+  supports `--require`, and no longer hard-codes a developer-specific
+  `D:\msys2` path.
+- Unknown subcommands are reported before option errors; `--shell`/`--redirect`
+  missing-value diagnostics no longer swallow a following option.
+- README anchor/link fixes, refreshed API tables, 72-value verification corpus
+  (all U+2018–U+201E smart quotes and `+`-prefixed numeric-looking values),
+  and updated test/CI counts.
+
+### Changed
+
+- **Breaking (CLI):** `quote`/`join`/`render` require an explicit target shell
+  (or `SHELLWORDS_SHELL` / `--shell auto`); the old implicit POSIX fallback is
+  gone.
+- **Breaking (library):** `RenderError` has new `UnsupportedMode` and
+  `CmdLineBreak` variants, and `RenderMode` is now public API. Code that
+  matches `RenderError` exhaustively needs new arms.
+
 ## [0.2.2] - 2026-12-17
 
 ### Security

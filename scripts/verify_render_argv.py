@@ -17,6 +17,7 @@ in real shells and checks the argv / files they produce:
 
 from __future__ import annotations
 
+import argparse
 import base64
 import json
 import os
@@ -72,21 +73,75 @@ def safe_values() -> list[str]:
 
 
 def powershell_executables() -> list[tuple[str, str]]:
+    """Discover PowerShell on every OS (PS 5.1 only exists on Windows)."""
     result: list[tuple[str, str]] = []
+    seen: set[str] = set()
+
+    def add(label: str, path: str) -> None:
+        if not path or not os.path.exists(path):
+            return
+        key = os.path.normcase(os.path.abspath(path))
+        if key in seen:
+            return
+        seen.add(key)
+        result.append((label, path))
+
     if os.name == "nt":
-        ps5 = os.path.join(
-            os.environ.get("SystemRoot", r"C:\Windows"),
-            "System32",
-            "WindowsPowerShell",
-            "v1.0",
-            "powershell.exe",
+        add(
+            "Windows PowerShell 5.1",
+            os.path.join(
+                os.environ.get("SystemRoot", r"C:\Windows"),
+                "System32",
+                "WindowsPowerShell",
+                "v1.0",
+                "powershell.exe",
+            ),
         )
-        if os.path.exists(ps5):
-            result.append(("Windows PowerShell 5.1", ps5))
     pwsh = shutil.which("pwsh")
     if pwsh:
-        result.append(("pwsh 7+", pwsh))
+        add("pwsh 7+", pwsh)
     return result
+
+
+def powershell_version(ps_exe: str) -> tuple[int, int] | None:
+    """Return (major, minor) for a PowerShell executable, or None."""
+    try:
+        completed = subprocess.run(
+            [
+                ps_exe,
+                "-NoProfile",
+                "-Command",
+                "$PSVersionTable.PSVersion.Major.ToString() + '.' + $PSVersionTable.PSVersion.Minor.ToString()",
+            ],
+            capture_output=True,
+            timeout=60,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if completed.returncode != 0:
+        return None
+    try:
+        major, minor = completed.stdout.decode("ascii", "replace").strip().split(".", 1)
+        return int(major), int(minor)
+    except ValueError:
+        return None
+
+
+def native_argument_modes(ps_exe: str) -> list[tuple[str, str | None]]:
+    """PowerShell native-passing modes exercised for one executable.
+
+    The library switches branches at PowerShell 7.3. On 7.3+ we exercise the
+    environment default, `Legacy` and `Standard`; older PowerShell uses the
+    legacy stop-parsing branch only and has no preference variable.
+    """
+    version = powershell_version(ps_exe)
+    if version and version >= (7, 3):
+        return [
+            ("default", None),
+            ("Legacy", "Legacy"),
+            ("Standard", "Standard"),
+        ]
+    return [("default", None)]
 
 
 def write_temp(suffix: str, content: str, encoding: str = "utf-8") -> str:
@@ -100,8 +155,16 @@ def write_temp(suffix: str, content: str, encoding: str = "utf-8") -> str:
     return handle.name
 
 
-def run_ps(ps_exe: str, script_body: str, env: dict[str, str]) -> subprocess.CompletedProcess:
-    path = write_temp(".ps1", script_body, encoding="utf-8-sig")
+def run_ps(
+    ps_exe: str,
+    script_body: str,
+    env: dict[str, str],
+    native_passing: str | None = None,
+) -> subprocess.CompletedProcess:
+    prefix = ""
+    if native_passing:
+        prefix = f"$PSNativeCommandArgumentPassing = '{native_passing}'\n"
+    path = write_temp(".ps1", prefix + script_body, encoding="utf-8-sig")
     command = [ps_exe, "-NoProfile"]
     if os.name == "nt":
         command.extend(["-ExecutionPolicy", "Bypass"])
@@ -162,7 +225,10 @@ def write_dump(directory: str) -> str:
 
 
 def ps_quote(value: str) -> str:
-    return "'" + value.replace("'", "''") + "'"
+    # PowerShell treats ASCII ' and U+2018..U+201B as single-quote delimiters.
+    return "'" + "".join(
+        ch + ch if ch in "'\u2018\u2019\u201a\u201b" else ch for ch in value
+    ) + "'"
 
 
 def read_text_auto(path: str) -> str:
@@ -175,7 +241,26 @@ def read_text_auto(path: str) -> str:
     return data.decode("utf-8")
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Verify command rendering against real shells."
+    )
+    parser.add_argument(
+        "--require-posix",
+        action="store_true",
+        help="fail when no POSIX shell can be discovered",
+    )
+    parser.add_argument(
+        "--require-pwsh",
+        action="store_true",
+        help="fail when PowerShell 7+ (pwsh) is not discovered",
+    )
+    parser.add_argument(
+        "--require-powershell5",
+        action="store_true",
+        help="fail when Windows PowerShell 5.1 is not discovered",
+    )
+    args = parser.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(errors="backslashreplace")
@@ -187,6 +272,30 @@ def main() -> int:
     values = safe_values()
     posix_shells = candidate_shells()
     powershells = powershell_executables()
+    if args.require_posix and not posix_shells:
+        print("required POSIX shells were not discovered", file=sys.stderr)
+        return 1
+    if args.require_pwsh and not any(
+        label.startswith("pwsh") for label, _ in powershells
+    ):
+        print("required PowerShell 7+ (pwsh) was not discovered", file=sys.stderr)
+        return 1
+    if args.require_powershell5 and not any(
+        label.startswith("Windows PowerShell 5.1") for label, _ in powershells
+    ):
+        print(
+            "required Windows PowerShell 5.1 (powershell.exe) was not discovered",
+            file=sys.stderr,
+        )
+        return 1
+    print("POSIX shells: " + (", ".join(posix_shells) or "(none)"))
+    print(
+        "PowerShell: "
+        + (
+            ", ".join(f"{label} [{exe}]" for label, exe in powershells)
+            or "(none)"
+        )
+    )
     # POSIX shells on Windows cannot execute a raw `C:\...\python.exe` string;
     # resolve `python` through PATH as a real POSIX user would.
     posix_program = sys.executable if os.name != "nt" else "python"
@@ -324,18 +433,32 @@ def main() -> int:
                 "powershell", [sys.executable, dump, *standard_values], native=True
             )
             for label, ps_exe in powershells:
-                completed = run_ps(
-                    ps_exe, standard_line + "\n", os.environ.copy()
-                )
-                check_json_stdout(
-                    f"render powershell native standard via {label}",
-                    completed,
-                    standard_values,
-                )
+                for mode_label, preference in native_argument_modes(ps_exe):
+                    completed = run_ps(
+                        ps_exe,
+                        standard_line + "\n",
+                        os.environ.copy(),
+                        native_passing=preference,
+                    )
+                    check_json_stdout(
+                        f"render powershell native standard via {label} [{mode_label}]",
+                        completed,
+                        standard_values,
+                    )
         native_line = render_with_cli("powershell", [sys.executable, dump, *native_values], native=True)
         for label, ps_exe in powershells:
-            completed = run_ps(ps_exe, native_line + "\n", os.environ.copy())
-            check_json_stdout(f"render powershell native via {label}", completed, native_values)
+            for mode_label, preference in native_argument_modes(ps_exe):
+                completed = run_ps(
+                    ps_exe,
+                    native_line + "\n",
+                    os.environ.copy(),
+                    native_passing=preference,
+                )
+                check_json_stdout(
+                    f"render powershell native via {label} [{mode_label}]",
+                    completed,
+                    native_values,
+                )
 
         # 4b. Checked CLI rendering rejects known injection boundaries.
         if os.name == "nt":
@@ -379,6 +502,26 @@ def main() -> int:
             )
         else:
             print("OK   [PowerShell smart-quote rejection]")
+        newline_payload = "a\n echo PWNED"
+        for label, extra in [
+            ("cmd newline rejection", []),
+            ("cmd batch newline rejection", ["--batch"]),
+        ]:
+            rejected = run_cli_raw(
+                [
+                    "render",
+                    "--shell",
+                    "cmd",
+                    *extra,
+                    "--",
+                    "echo",
+                    newline_payload,
+                ]
+            )
+            if rejected.returncode == 0:
+                fail(label, "CLI accepted CR/LF in a cmd.exe command line")
+            else:
+                print(f"OK   [{label}]")
 
         # 5. Program-position tests with fake programs in an isolated directory.
         fake_bin = os.path.join(work, "fakebin")
@@ -389,6 +532,8 @@ def main() -> int:
                 ("repeat", "PROGRAM_REPEAT"),
                 ("A=1", "PROGRAM_EQ"),
                 ("%x", "PROGRAM_PCT"),
+                ("noglob", "PROGRAM_NOGLOB"),
+                ("-", "PROGRAM_DASH"),
             ]:
                 path = os.path.join(fake_bin, name)
                 with open(path, "w", encoding="utf-8", newline="\n") as handle:
@@ -411,6 +556,30 @@ def main() -> int:
                         fail(f"program position {program} via {os.path.basename(shell)}", f"rendered={rendered!r} stdout={completed.stdout!r} stderr={completed.stderr[:200]!r}")
                     else:
                         print(f"OK   [program position {program} via {os.path.basename(shell)}]")
+            # zsh resolves `noglob` and `-` as precommand modifiers even when
+            # quoted; the renderer must prefix them with `command` so the
+            # external program is executed in every POSIX shell.
+            for program, expected in [
+                ("noglob", "PROGRAM_NOGLOB:ARG"),
+                ("-", "PROGRAM_DASH:ARG"),
+            ]:
+                rendered = render_with_cli("posix", [program, "ARG"])
+                for shell in posix_shells:
+                    env = shell_environment(shell, posix_shells)
+                    env["PATH"] = fake_bin + os.pathsep + env.get("PATH", "")
+                    completed = run_posix(shell, rendered, env, work)
+                    if (
+                        completed.returncode != 0
+                        or completed.stdout.decode("utf-8", "replace") != expected
+                    ):
+                        fail(
+                            f"program position {program} via {os.path.basename(shell)}",
+                            f"rendered={rendered!r} stdout={completed.stdout!r} stderr={completed.stderr[:200]!r}",
+                        )
+                    else:
+                        print(
+                            f"OK   [program position {program} via {os.path.basename(shell)}]"
+                        )
             # zsh treats a leading `%` as a job specification; dash/ksh/mksh
             # can execute the quoted external program. bash>=5.2's own `%`
             # builtin shadows it even when quoted (documented builtin boundary).
@@ -451,6 +620,35 @@ def main() -> int:
                     fail(f"program position {program} via cmd.exe", f"rendered={rendered!r} stdout={completed.stdout!r} stderr={completed.stderr[:200]!r}")
                 else:
                     print(f"OK   [program position {program} via cmd.exe]")
+            # A leading `@` program name with an embedded quote used to be
+            # emitted with MSVCRT-only quoting, letting cmd end the quoted
+            # token and execute the trailing `& echo ...`. Check both the
+            # command-line and batch paths for an actual side effect.
+            injection_payload = '@x"&echo PWNED>pwned-program.txt&rem "'
+            marker_path = os.path.join(work, "pwned-program.txt")
+            for label, batch_mode in [
+                ("cmd program @ injection (direct)", False),
+                ("cmd program @ injection (batch)", True),
+            ]:
+                try:
+                    os.unlink(marker_path)
+                except OSError:
+                    pass
+                rendered = render_with_cli(
+                    "cmd", [injection_payload, "ARG"], batch=batch_mode
+                )
+                if batch_mode:
+                    completed = run_cmd(rendered, work, os.environ.copy())
+                else:
+                    completed = run_cmd_direct(rendered, work, os.environ.copy())
+                if os.path.exists(marker_path):
+                    fail(
+                        label,
+                        f"payload executed a side effect; rendered={rendered!r} "
+                        f"stdout={completed.stdout[:200]!r} stderr={completed.stderr[:200]!r}",
+                    )
+                else:
+                    print(f"OK   [{label}]")
             for label, ps_exe in powershells:
                 for program in ["if", "@foo"]:
                     rendered = render_with_cli("powershell", [program, "ARG"])

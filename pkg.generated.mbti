@@ -6,6 +6,8 @@ import {
 }
 
 // Values
+pub fn all_profiles() -> Array[ShellProfile]
+
 pub fn all_shells() -> Array[Shell]
 
 pub fn escape_posix_double_quoted(String) -> String
@@ -49,6 +51,7 @@ pub fn Command::render_create_process_args(Self) -> String
 pub fn Command::render_powershell_native(Self, redirect? : String) -> String
 pub fn Command::render_redirect(Self, Shell, String) -> String
 pub fn Command::try_render(Self, Shell, redirect? : String, native? : Bool, batch? : Bool) -> Result[String, RenderError]
+pub fn Command::try_render_mode(Self, Shell, RenderMode, redirect? : String) -> Result[String, RenderError]
 
 #derive(Eq, @debug.Debug)
 pub(all) enum RenderError {
@@ -56,9 +59,20 @@ pub(all) enum RenderError {
   NulInArgument(Int32)
   NulInPath
   BatchControlCharacter
+  CmdLineBreak
   PowerShellNativeUnsupported
+  UnsupportedMode(RenderMode, Shell)
 }
 pub fn RenderError::describe(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) enum RenderMode {
+  Language
+  Native
+  Batch
+}
+pub fn RenderMode::name(Self) -> String
+pub fn RenderMode::parse(String) -> Self?
 
 #derive(Eq, @debug.Debug)
 pub(all) enum Shell {
@@ -71,7 +85,29 @@ pub fn Shell::join_args(Self, Array[String]) -> String
 pub fn Shell::name(Self) -> String
 pub fn Shell::parse(String) -> Self?
 pub fn Shell::quote(Self, String) -> String
+pub fn Shell::supports_batch(Self) -> Bool
+pub fn Shell::supports_native(Self) -> Bool
 pub fn Shell::try_join(Self, Array[String]) -> Result[String, RenderError]
+
+#derive(Eq, @debug.Debug)
+pub(all) enum ShellProfile {
+  Sh
+  Bash
+  Dash
+  Zsh
+  Ksh
+  Mksh
+  GitBash
+  Msys2
+  Cmd
+  PowerShell5
+  Pwsh7
+}
+pub fn ShellProfile::family(Self) -> Shell
+pub fn ShellProfile::name(Self) -> String
+pub fn ShellProfile::parse(String) -> Self?
+pub fn ShellProfile::supports_batch(Self) -> Bool
+pub fn ShellProfile::supports_native(Self) -> Bool
 
 #derive(Eq, @debug.Debug)
 pub(all) struct SplitError {

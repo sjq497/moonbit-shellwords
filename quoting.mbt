@@ -345,6 +345,23 @@ pub fn quote_cmd(value : String) -> String {
 }
 
 ///|
+/// Always quote a value for `cmd.exe`, including when it would otherwise be a
+/// bare word. Used for command positions that must be forced to stay a single
+/// token (`if`, `rem`, and program names starting with `@`).
+///
+/// Values with an embedded ASCII double quote use the cmd-aware caret layer;
+/// plain values use ordinary MSVCRT double quotes (which cmd.exe keeps as one
+/// token).
+fn quote_cmd_always(value : String) -> String {
+  for c in value {
+    if c == '"' {
+      return quote_cmd_caret(value)
+    }
+  }
+  quote_windows_always(value)
+}
+
+///|
 /// Double every `%` in already-quoted text so batch-file percent expansion
 /// yields a literal percent sign.
 fn double_percent_signs(value : String) -> String {
@@ -365,7 +382,7 @@ fn double_percent_signs(value : String) -> String {
 fn strip_batch_control_characters(value : String) -> String {
   let buf = StringBuilder()
   for c in value {
-    if c.to_int() != 0x1A {
+    if c.to_int() != 0x1A && c != '\n' && c != '\r' {
       buf.write_char(c)
     }
   }
@@ -380,9 +397,10 @@ fn strip_batch_control_characters(value : String) -> String {
 /// doubles every `%`. Run the generated batch fragment with delayed expansion
 /// disabled (`setlocal DisableDelayedExpansion`) when values may contain `!`.
 ///
-/// U+001A (Ctrl-Z) is stripped by this unchecked helper because a batch file
-/// cannot carry it safely; use `Command::try_render(shell=Cmd, batch=true)` to
-/// detect it as `RenderError::BatchControlCharacter`.
+/// U+001A (Ctrl-Z), CR and LF are stripped by this unchecked helper because a
+/// batch file cannot carry them safely; use
+/// `Command::try_render(shell=Cmd, batch=true)` or `try_render_mode` to detect
+/// them as `BatchControlCharacter` / `CmdLineBreak`.
 ///
 /// This is argument-position quoting; use `Command::render_cmd_batch` for a
 /// whole batch command line.

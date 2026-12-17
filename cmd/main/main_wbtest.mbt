@@ -42,7 +42,7 @@ test "cli: unknown options are rejected" {
 ///|
 test "cli: options before positionals" {
   let parsed = parse_flags(["--shell", "cmd", "-c", "a b"]).unwrap()
-  assert_eq(parsed.flags.shell, Some(@lib.Shell::Cmd))
+  assert_eq(parsed.flags.shell, Some("cmd"))
   assert_eq(parsed.flags.comments, true)
   assert_eq(parsed.positional, ["a b"])
 }
@@ -67,14 +67,14 @@ test "cli: render flags are parsed before positionals" {
     "--shell", "powershell", "--native", "--redirect", "out.txt", "--", "-prog",
     "a b",
   ]).unwrap()
-  assert_eq(parsed.flags.shell, Some(@lib.Shell::PowerShell))
+  assert_eq(parsed.flags.shell, Some("powershell"))
   assert_eq(parsed.flags.native, true)
   assert_eq(parsed.flags.redirect, Some("out.txt"))
   assert_eq(parsed.positional, ["-prog", "a b"])
   assert_eq(parse_error(["--redirect"]), "--redirect needs a path")
   let batch = parse_flags(["--shell", "cmd", "--batch", "prog"]).unwrap()
   assert_eq(batch.flags.batch, true)
-  assert_eq(batch.flags.shell, Some(@lib.Shell::Cmd))
+  assert_eq(batch.flags.shell, Some("cmd"))
   assert_eq(batch.positional, ["prog"])
   let short = parse_flags(["-r", "log.txt", "prog"]).unwrap()
   assert_eq(short.flags.redirect, Some("log.txt"))
@@ -103,7 +103,7 @@ test "cli: options are validated per subcommand" {
   }
   assert_eq(flag_error("split", split_ok), "<ok>")
   let split_shell : Flags = {
-    shell: Some(@lib.Shell::Cmd),
+    shell: Some("cmd"),
     comments: false,
     json: false,
     all: false,
@@ -150,7 +150,7 @@ test "cli: options are validated per subcommand" {
   }
   assert_eq(flag_error("quote", quote_all), "<ok>")
   let quote_all_shell : Flags = {
-    shell: Some(@lib.Shell::Posix),
+    shell: Some("posix"),
     comments: false,
     json: false,
     all: true,
@@ -209,7 +209,7 @@ test "cli: options are validated per subcommand" {
     "--redirect is only valid for render",
   )
   let render_native_ok : Flags = {
-    shell: Some(@lib.Shell::PowerShell),
+    shell: Some("powershell"),
     comments: false,
     json: false,
     all: false,
@@ -227,12 +227,10 @@ test "cli: options are validated per subcommand" {
     batch: false,
     redirect: None,
   }
-  assert_eq(
-    flag_error("render", render_native_no_shell),
-    "--native requires --shell powershell",
-  )
+  // Target compatibility is checked after shell resolution.
+  assert_eq(flag_error("render", render_native_no_shell), "<ok>")
   let render_native_posix : Flags = {
-    shell: Some(@lib.Shell::Posix),
+    shell: Some("posix"),
     comments: false,
     json: false,
     all: false,
@@ -240,12 +238,9 @@ test "cli: options are validated per subcommand" {
     batch: false,
     redirect: None,
   }
-  assert_eq(
-    flag_error("render", render_native_posix),
-    "--native requires --shell powershell",
-  )
+  assert_eq(flag_error("render", render_native_posix), "<ok>")
   let render_comments : Flags = {
-    shell: Some(@lib.Shell::PowerShell),
+    shell: Some("powershell"),
     comments: true,
     json: false,
     all: false,
@@ -258,7 +253,7 @@ test "cli: options are validated per subcommand" {
     "--comments is only valid for split",
   )
   let render_all : Flags = {
-    shell: Some(@lib.Shell::PowerShell),
+    shell: Some("powershell"),
     comments: false,
     json: false,
     all: true,
@@ -268,7 +263,7 @@ test "cli: options are validated per subcommand" {
   }
   assert_eq(flag_error("render", render_all), "--all is not valid for render")
   let render_json : Flags = {
-    shell: Some(@lib.Shell::PowerShell),
+    shell: Some("powershell"),
     comments: false,
     json: true,
     all: false,
@@ -278,7 +273,7 @@ test "cli: options are validated per subcommand" {
   }
   assert_eq(flag_error("render", render_json), "--json is not valid for render")
   let render_batch_ok : Flags = {
-    shell: Some(@lib.Shell::Cmd),
+    shell: Some("cmd"),
     comments: false,
     json: false,
     all: false,
@@ -288,7 +283,7 @@ test "cli: options are validated per subcommand" {
   }
   assert_eq(flag_error("render", render_batch_ok), "<ok>")
   let render_batch_posix : Flags = {
-    shell: Some(@lib.Shell::Posix),
+    shell: Some("posix"),
     comments: false,
     json: false,
     all: false,
@@ -296,10 +291,7 @@ test "cli: options are validated per subcommand" {
     batch: true,
     redirect: None,
   }
-  assert_eq(
-    flag_error("render", render_batch_posix),
-    "--batch requires --shell cmd",
-  )
+  assert_eq(flag_error("render", render_batch_posix), "<ok>")
   let render_batch_no_shell : Flags = {
     shell: None,
     comments: false,
@@ -309,12 +301,9 @@ test "cli: options are validated per subcommand" {
     batch: true,
     redirect: None,
   }
-  assert_eq(
-    flag_error("render", render_batch_no_shell),
-    "--batch requires --shell cmd",
-  )
+  assert_eq(flag_error("render", render_batch_no_shell), "<ok>")
   let render_batch_native : Flags = {
-    shell: Some(@lib.Shell::PowerShell),
+    shell: Some("powershell"),
     comments: false,
     json: false,
     all: false,
@@ -355,5 +344,287 @@ test "cli: json helpers quote, escape and nest" {
   assert_eq(
     json_object([("posix", json_string("x")), ("cmd", json_string("y"))]),
     "{\"posix\": \"x\", \"cmd\": \"y\"}",
+  )
+}
+
+///|
+fn test_env(entries : Array[(String, String)]) -> Map[String, String] {
+  let env : Map[String, String] = Map([])
+  for entry in entries {
+    let (key, value) = entry
+    env[key.to_upper()] = value
+  }
+  env
+}
+
+///|
+test "cli: --shell=NAME and --redirect=PATH forms" {
+  let parsed = parse_flags([
+    "--shell=zsh", "--redirect=out file.txt", "--", "prog", "-x",
+  ]).unwrap()
+  assert_eq(parsed.flags.shell, Some("zsh"))
+  assert_eq(parsed.flags.redirect, Some("out file.txt"))
+  assert_eq(parsed.positional, ["prog", "-x"])
+  let dashed = parse_flags(["--redirect=-out.txt", "prog"]).unwrap()
+  assert_eq(dashed.flags.redirect, Some("-out.txt"))
+  assert_eq(parse_error(["--shell="]), "--shell needs a value")
+  assert_eq(parse_error(["--redirect="]), "--redirect needs a non-empty path")
+  assert_eq(parse_error(["--shell", "--json"]), "--shell needs a value")
+  assert_eq(
+    parse_error(["--redirect", "--native", "prog"]),
+    "--redirect needs a path (use --redirect=PATH for a path starting with `-`)",
+  )
+  assert_eq(
+    parse_error(["--shell", "auto", "x"]).contains("unknown option"),
+    false,
+  )
+  let auto = parse_flags(["--shell", "auto", "x"]).unwrap()
+  assert_eq(auto.flags.shell, Some("auto"))
+}
+
+///|
+test "cli: --help is accepted as a flag before positionals" {
+  let parsed = parse_flags(["--shell", "posix", "--help", "ignored"]).unwrap()
+  assert_eq(parsed.help, true)
+  let after = parse_flags(["cmd", "--help"]).unwrap()
+  assert_eq(after.help, false)
+  assert_eq(after.positional, ["cmd", "--help"])
+}
+
+///|
+test "cli: run_text reports stdout, stderr and exit codes" {
+  let env = test_env([])
+  let quoted = run_text(["quote", "--shell", "posix", "a b"], env)
+  assert_eq(quoted.exit_code, 0)
+  assert_eq(quoted.stdout, "'a b'")
+  assert_eq(quoted.stderr, "")
+
+  let missing = run_text(["quote", "a b"], env)
+  assert_eq(missing.exit_code, 1)
+  assert_eq(missing.stdout, "")
+  assert_true(
+    missing.stderr.has_prefix("shellwords: missing --shell "),
+    msg="missing --shell must fail closed",
+  )
+
+  let from_env = run_text(
+    ["quote", "a b"],
+    test_env([("SHELLWORDS_SHELL", "cmd")]),
+  )
+  assert_eq(from_env.exit_code, 0)
+  assert_eq(from_env.stdout, "\"a b\"")
+
+  let split_error = run_text(["split", "a 'b"], env)
+  assert_eq(split_error.exit_code, 2)
+  assert_eq(
+    split_error.stderr,
+    "shellwords: unterminated single quote at character 2",
+  )
+
+  let empty_split = run_text(["split", "   "], env)
+  assert_eq(empty_split.exit_code, 0)
+  assert_eq(empty_split.stdout, "")
+
+  let help = run_text(["split", "--help"], env)
+  assert_eq(help.exit_code, 0)
+  assert_eq(help.stdout, usage)
+
+  let unknown_sub = run_text(["nonsense", "--nope"], env)
+  assert_eq(unknown_sub.exit_code, 1)
+  assert_true(
+    unknown_sub.stderr.has_prefix("shellwords: unknown subcommand: nonsense"),
+  )
+}
+
+///|
+test "cli: JSON output paths" {
+  let env = test_env([])
+  let split_json = run_text(["split", "--json", "a '' b"], env)
+  assert_eq(split_json.stdout, "[\"a\", \"\", \"b\"]")
+  let all_json = run_text(["quote", "--all", "--json", "a b"], env)
+  assert_eq(
+    all_json.stdout,
+    "{\"posix\": [\"'a b'\"], \"cmd\": [\"\\\"a b\\\"\"], \"powershell\": [\"'a b'\"]}",
+  )
+  let join_json = run_text(
+    ["join", "--shell", "powershell", "--json", "if", "x"],
+    env,
+  )
+  assert_eq(join_json.stdout, "\"& 'if' x\"")
+}
+
+///|
+test "cli: missing shell, unknown shell and mode conflicts" {
+  let env = test_env([])
+  let unknown = run_text(["quote", "--shell", "fish", "x"], env)
+  assert_eq(unknown.exit_code, 1)
+  assert_true(unknown.stderr.has_prefix("shellwords: unknown shell: fish"))
+
+  let native_posix = run_text(
+    ["render", "--shell", "posix", "--native", "prog"],
+    env,
+  )
+  assert_eq(native_posix.exit_code, 1)
+  assert_true(
+    native_posix.stderr.has_prefix(
+      "shellwords: --native requires a PowerShell target",
+    ),
+  )
+  let native_auto = run_text(
+    ["render", "--shell", "auto", "--native", "prog"],
+    test_env([("OS", "Windows_NT"), ("PROMPT", "$P$G"), ("COMSPEC", "cmd.exe")]),
+  )
+  assert_eq(native_auto.exit_code, 1)
+  assert_true(
+    native_auto.stderr.has_prefix(
+      "shellwords: --native requires a PowerShell target",
+    ),
+  )
+  let batch_posix = run_text(
+    ["render", "--shell", "zsh", "--batch", "prog"],
+    env,
+  )
+  assert_eq(batch_posix.exit_code, 1)
+  assert_true(
+    batch_posix.stderr.has_prefix("shellwords: --batch requires --shell cmd"),
+  )
+  let both = run_text(
+    ["render", "--shell", "cmd", "--native", "--batch", "prog"],
+    env,
+  )
+  assert_eq(both.exit_code, 1)
+  assert_true(
+    both.stderr.has_prefix(
+      "shellwords: --batch and --native cannot be combined",
+    ),
+  )
+  let all_and_shell = run_text(["quote", "--all", "--shell", "cmd", "x"], env)
+  assert_eq(all_and_shell.exit_code, 1)
+  assert_true(
+    all_and_shell.stderr.has_prefix(
+      "shellwords: --all and --shell cannot be combined",
+    ),
+  )
+}
+
+///|
+test "cli: render uses strict modes and cmd program position is injection-safe" {
+  let env = test_env([])
+  let native = run_text(
+    ["render", "--shell", "pwsh7", "--native", "--", "python", "-c", "print(1)"],
+    env,
+  )
+  assert_eq(native.exit_code, 0)
+  assert_true(native.stdout.contains("PSNativeCommandArgumentPassing"))
+  let batch = run_text(
+    [
+      "render", "--shell", "cmd", "--batch", "--redirect", "out.txt", "python", "a%b",
+    ],
+    env,
+  )
+  assert_eq(batch.exit_code, 0)
+  assert_eq(batch.stdout, "python a%%b > out.txt")
+  let redirected = run_text(
+    [
+      "render", "--shell", "powershell5", "--redirect=a[b].txt", "Write-Output",
+      "x",
+    ],
+    env,
+  )
+  assert_eq(
+    redirected.stdout,
+    "& 'Write-Output' x | Out-File -LiteralPath 'a[b].txt'",
+  )
+  let zsh = run_text(["join", "--shell", "zsh", "noglob", "ARG"], env)
+  assert_eq(zsh.stdout, "command 'noglob' ARG")
+  let payload = "@x\"&echo PWNED&rem \""
+  let h1 = run_text(["render", "--shell", "cmd", "--", payload, "ARG"], env)
+  assert_eq(h1.exit_code, 0)
+  assert_true(h1.stdout.has_prefix("^\"@x"))
+  assert_true(h1.stdout.contains("\\^\"^&echo^ PWNED^&rem^ "))
+  let h1_batch = run_text(
+    ["render", "--shell", "cmd", "--batch", "--", payload, "ARG"],
+    env,
+  )
+  assert_true(h1_batch.stdout.has_prefix("^\"@x"))
+  assert_eq(
+    run_text(
+      ["render", "--shell", "cmd", "--batch", "--", "python", "a\u{1a}b"],
+      env,
+    ).exit_code,
+    1,
+  )
+  let newline = run_text(
+    ["render", "--shell", "cmd", "--", "echo", "a\n echo PWNED"],
+    env,
+  )
+  assert_eq(newline.exit_code, 1)
+  assert_true(
+    newline.stderr.has_prefix(
+      "shellwords: CR/LF is not representable in a cmd.exe command line",
+    ),
+  )
+}
+
+///|
+test "cli: environment auto detection covers supported terminals" {
+  assert_eq(
+    detect_profile_from_env(test_env([("SHELL", "/usr/bin/zsh")])),
+    Some(@lib.ShellProfile::Zsh),
+  )
+  assert_eq(
+    detect_profile_from_env(
+      test_env([
+        ("SHELL", "C:\\Program Files\\Git\\bin\\bash.exe"),
+        ("MSYSTEM", "MINGW64"),
+      ]),
+    ),
+    Some(@lib.ShellProfile::GitBash),
+  )
+  assert_eq(
+    detect_profile_from_env(
+      test_env([("MSYSTEM", "UCRT64"), ("OS", "Windows_NT")]),
+    ),
+    Some(@lib.ShellProfile::Msys2),
+  )
+  assert_eq(
+    detect_profile_from_env(
+      test_env([
+        ("OS", "Windows_NT"),
+        ("PROMPT", "$P$G"),
+        ("PSModulePath", "C:\\Program Files\\WindowsPowerShell\\Modules"),
+        ("COMSPEC", "C:\\Windows\\System32\\cmd.exe"),
+      ]),
+    ),
+    Some(@lib.ShellProfile::Cmd),
+  )
+  assert_eq(
+    detect_profile_from_env(
+      test_env([
+        ("OS", "Windows_NT"),
+        ("PSModulePath", "C:\\Program Files\\WindowsPowerShell\\Modules"),
+      ]),
+    ),
+    Some(@lib.ShellProfile::PowerShell5),
+  )
+  assert_eq(
+    detect_profile_from_env(
+      test_env([
+        ("OS", "Windows_NT"),
+        ("PSModulePath", "C:\\Program Files\\PowerShell\\7\\Modules"),
+      ]),
+    ),
+    Some(@lib.ShellProfile::Pwsh7),
+  )
+  assert_eq(detect_profile_from_env(test_env([])), None)
+  let auto = run_text(
+    ["quote", "--shell", "auto", "a b"],
+    test_env([("SHELL", "/bin/zsh")]),
+  )
+  assert_eq(auto.stdout, "'a b'")
+  let failed = run_text(["quote", "--shell", "auto", "a b"], test_env([]))
+  assert_eq(failed.exit_code, 1)
+  assert_true(
+    failed.stderr.has_prefix("shellwords: cannot detect the current shell"),
   )
 }

@@ -23,14 +23,223 @@ pub fn Shell::name(self : Shell) -> String {
 }
 
 ///|
-/// Short table of accepted aliases, used by the command line interface.
-pub fn Shell::parse(text : String) -> Shell? {
-  match text.to_string().to_lower() {
-    "posix" | "sh" | "bash" | "dash" | "zsh" | "ksh" | "shell" => Some(Posix)
-    "cmd" | "cmd.exe" | "cmdline" | "windows" | "win" => Some(Cmd)
-    "powershell" | "pwsh" | "ps" | "ps1" => Some(PowerShell)
+/// A concrete shell implementation/profile inside a quoting family.
+///
+/// The quoting family stays [`Shell`]; profiles describe the actual terminal
+/// environment (`bash`, `zsh`, `git-bash`, `powershell5`, `pwsh7`, ...) so
+/// callers and the CLI can validate capabilities and document an explicit
+/// compatibility target instead of treating every POSIX shell as identical.
+#derive(Eq, Debug)
+pub(all) enum ShellProfile {
+  /// POSIX `sh`.
+  Sh
+  /// GNU bash (Linux, macOS, Git Bash, MSYS2).
+  Bash
+  /// Debian Almquist shell.
+  Dash
+  /// Z shell (Linux, macOS, MSYS2).
+  Zsh
+  /// Korn shell.
+  Ksh
+  /// MirBSD Korn shell.
+  Mksh
+  /// Git for Windows Bash / MSYS2 MinGW environment.
+  GitBash
+  /// Generic MSYS2 environment (UCRT64, CLANG64, MSYS).
+  Msys2
+  /// Windows `cmd.exe`.
+  Cmd
+  /// Windows PowerShell 5.1 (`powershell.exe`).
+  PowerShell5
+  /// PowerShell 7+ (`pwsh`), including PowerShell Core on Linux/macOS.
+  Pwsh7
+}
+
+///|
+/// Last path component of a shell executable or path, preserving case.
+fn shell_basename(text : String) -> String {
+  let chars = text.to_array()
+  let mut start = 0
+  let mut i = 0
+  while i < chars.length() {
+    if chars[i] == '/' || chars[i] == '\\' {
+      start = i + 1
+    }
+    i = i + 1
+  }
+  let out = StringBuilder()
+  let mut j = start
+  while j < chars.length() {
+    out.write_char(chars[j])
+    j = j + 1
+  }
+  out.to_string()
+}
+
+///|
+/// Drop a trailing `.exe` (case-insensitive) from a shell executable name.
+fn strip_exe_suffix(name : String) -> String {
+  let lower = name.to_lower()
+  if lower.length() > 4 && lower.has_suffix(".exe") {
+    let chars = name.to_array()
+    let out = StringBuilder()
+    let mut i = 0
+    while i + 4 < chars.length() {
+      out.write_char(chars[i])
+      i = i + 1
+    }
+    out.to_string()
+  } else {
+    name
+  }
+}
+
+///|
+/// Normalize a shell selector: trim, take the basename, drop `.exe`, lowercase.
+/// Accepting paths makes `--shell /bin/zsh` and `--shell C:\...\pwsh.exe` work.
+fn normalize_shell_token(text : String) -> String {
+  let trimmed = text.trim().to_owned()
+  strip_exe_suffix(shell_basename(trimmed)).trim().to_owned().to_lower()
+}
+
+///|
+/// Canonical lowercase name of a concrete profile.
+pub fn ShellProfile::name(self : ShellProfile) -> String {
+  match self {
+    Sh => "sh"
+    Bash => "bash"
+    Dash => "dash"
+    Zsh => "zsh"
+    Ksh => "ksh"
+    Mksh => "mksh"
+    GitBash => "git-bash"
+    Msys2 => "msys2"
+    Cmd => "cmd"
+    PowerShell5 => "powershell5"
+    Pwsh7 => "pwsh7"
+  }
+}
+
+///|
+/// The quoting family that implements this profile.
+pub fn ShellProfile::family(self : ShellProfile) -> Shell {
+  match self {
+    Sh | Bash | Dash | Zsh | Ksh | Mksh | GitBash | Msys2 => Posix
+    Cmd => Cmd
+    PowerShell5 | Pwsh7 => PowerShell
+  }
+}
+
+///|
+/// Whether this profile has a PowerShell native-executable renderer.
+pub fn ShellProfile::supports_native(self : ShellProfile) -> Bool {
+  self.family() == PowerShell
+}
+
+///|
+/// Whether this profile supports `.bat`/`.cmd` batch-file rendering.
+pub fn ShellProfile::supports_batch(self : ShellProfile) -> Bool {
+  self.family() == Cmd
+}
+
+///|
+/// Parse a concrete profile name, alias, or executable path.
+pub fn ShellProfile::parse(text : String) -> ShellProfile? {
+  match normalize_shell_token(text) {
+    "sh" => Some(Sh)
+    "bash" => Some(Bash)
+    "dash" => Some(Dash)
+    "zsh" => Some(Zsh)
+    "ksh" | "ksh93" => Some(Ksh)
+    "mksh" => Some(Mksh)
+    "git-bash"
+    | "git bash"
+    | "gitbash"
+    | "git_bash"
+    | "gitforwindows"
+    | "git for windows" => Some(GitBash)
+    "msys" | "msys2" | "ucrt64" | "clang64" | "clangarm64" => Some(Msys2)
+    "cmd" | "cmdline" => Some(Cmd)
+    "powershell"
+    | "powershell5"
+    | "powershell5.1"
+    | "powershell 5"
+    | "powershell 5.1"
+    | "ps5"
+    | "winps"
+    | "windowspowershell"
+    | "windows powershell" => Some(PowerShell5)
+    "pwsh7" | "pwsh" | "pwsh 7" | "powershell7" | "powershell 7" | "ps7" =>
+      Some(Pwsh7)
     _ => None
   }
+}
+
+///|
+/// All concrete profiles, in documentation order.
+pub fn all_profiles() -> Array[ShellProfile] {
+  [Sh, Bash, Dash, Zsh, Ksh, Mksh, GitBash, Msys2, Cmd, PowerShell5, Pwsh7]
+}
+
+///|
+/// Short table of accepted aliases, used by the command line interface.
+///
+/// Also accepts executable paths (`/bin/zsh`, `powershell.exe`,
+/// `C:\Program Files\PowerShell\7\pwsh.exe`) and family aliases.
+pub fn Shell::parse(text : String) -> Shell? {
+  match normalize_shell_token(text) {
+    "posix"
+    | "sh"
+    | "shell"
+    | "bash"
+    | "dash"
+    | "zsh"
+    | "ksh"
+    | "ksh93"
+    | "mksh"
+    | "git-bash"
+    | "git bash"
+    | "gitbash"
+    | "git_bash"
+    | "gitforwindows"
+    | "git for windows"
+    | "msys"
+    | "msys2"
+    | "ucrt64"
+    | "clang64"
+    | "clangarm64" => Some(Posix)
+    "cmd" | "cmdline" | "windows" | "win" => Some(Cmd)
+    "powershell"
+    | "pwsh"
+    | "ps"
+    | "ps1"
+    | "ps5"
+    | "powershell5"
+    | "powershell5.1"
+    | "powershell 5"
+    | "powershell 5.1"
+    | "pwsh7"
+    | "pwsh 7"
+    | "powershell7"
+    | "powershell 7"
+    | "ps7"
+    | "winps"
+    | "windowspowershell"
+    | "windows powershell" => Some(PowerShell)
+    _ => None
+  }
+}
+
+///|
+/// Whether this family has a PowerShell native-executable renderer.
+pub fn Shell::supports_native(self : Shell) -> Bool {
+  self == PowerShell
+}
+
+///|
+/// Whether this family supports `.bat`/`.cmd` batch-file rendering.
+pub fn Shell::supports_batch(self : Shell) -> Bool {
+  self == Cmd
 }
 
 ///|

@@ -13,6 +13,7 @@ executable paths). Usage (from the repository root):
 
 from __future__ import annotations
 
+import argparse
 import base64
 import os
 import shutil
@@ -26,34 +27,48 @@ from verify_against_shell import CORPUS, quote_with_cli  # noqa: E402
 SHELL_NAMES = ["bash", "dash", "zsh", "ksh", "mksh", "sh"]
 
 
+def is_wsl_launcher(path: str) -> bool:
+    """Return True for the Windows WSL `bash.exe` shim (not a POSIX runtime)."""
+    normalized = os.path.normcase(os.path.abspath(path))
+    return (
+        normalized.endswith(os.path.join("system32", "bash.exe"))
+        or normalized.endswith(os.path.join("windowsapps", "bash.exe"))
+    )
+
+
 def candidate_shells() -> list[str]:
     override = os.environ.get("SHELLWORDS_POSIX_SHELLS")
     candidates: list[str] = []
     if override:
         candidates.extend(path for path in override.split(os.pathsep) if path)
+    elif os.name == "nt":
+        # Prefer real MSYS/Git/Cygwin runtimes before PATH lookup: `bash` on
+        # PATH can be the WSL launcher, which cannot open a Windows temp path.
+        program_files = os.environ.get("ProgramFiles", r"C:\Program Files")
+        roots: list[str] = []
+        msys_root = os.environ.get("MSYS2_ROOT")
+        if msys_root:
+            roots.append(os.path.join(msys_root, "usr", "bin"))
+        roots += [
+            os.path.join(program_files, "Git", "bin"),
+            os.path.join(program_files, "Git", "usr", "bin"),
+            r"C:\msys64\usr\bin",
+            r"C:\cygwin64\bin",
+        ]
+        for root in roots:
+            for name in SHELL_NAMES:
+                path = os.path.join(root, name + ".exe")
+                if os.path.exists(path):
+                    candidates.append(path)
+        for name in SHELL_NAMES:
+            found = shutil.which(name)
+            if found and not is_wsl_launcher(found):
+                candidates.append(found)
     else:
         for name in SHELL_NAMES:
             found = shutil.which(name)
             if found:
                 candidates.append(found)
-        if os.name == "nt":
-            program_files = os.environ.get("ProgramFiles", r"C:\Program Files")
-            roots = []
-            msys_root = os.environ.get("MSYS2_ROOT")
-            if msys_root:
-                roots.append(os.path.join(msys_root, "usr", "bin"))
-            roots += [
-                os.path.join(program_files, "Git", "bin"),
-                os.path.join(program_files, "Git", "usr", "bin"),
-                r"D:\msys2\usr\bin",
-                r"C:\msys64\usr\bin",
-                r"C:\cygwin64\bin",
-            ]
-            for root in roots:
-                for name in SHELL_NAMES:
-                    path = os.path.join(root, name + ".exe")
-                    if os.path.exists(path):
-                        candidates.append(path)
     unique: list[str] = []
     seen: set[str] = set()
     for path in candidates:
@@ -62,6 +77,36 @@ def candidate_shells() -> list[str]:
             seen.add(key)
             unique.append(path)
     return unique
+
+
+def shell_version(shell: str) -> str:
+    """Best-effort first line of `<shell> --version` for the report."""
+    try:
+        completed = subprocess.run(
+            [shell, "--version"], capture_output=True, timeout=20
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return "unknown"
+    text = (completed.stdout or completed.stderr).decode("utf-8", "replace")
+    return text.strip().splitlines()[0] if text.strip() else "unknown"
+
+
+def missing_required_shells(
+    shells: list[str], required: list[str]
+) -> list[str]:
+    """Names in ``required`` that no discovered shell executable satisfies."""
+    missing: list[str] = []
+    for name in required:
+        wanted = name.lower()
+        found = False
+        for shell in shells:
+            base = os.path.splitext(os.path.basename(shell))[0].lower()
+            if base == wanted or base.startswith(wanted + "-"):
+                found = True
+                break
+        if not found:
+            missing.append(name)
+    return missing
 
 
 def shell_environment(shell: str, all_shells: list[str]) -> dict[str, str]:
@@ -84,7 +129,6 @@ def shell_environment(shell: str, all_shells: list[str]) -> dict[str, str]:
         candidates.extend(
             [
                 os.path.join(program_files, "Git", "usr", "bin"),
-                r"D:\msys2\usr\bin",
                 r"C:\msys64\usr\bin",
                 r"C:\cygwin64\bin",
             ]
@@ -127,13 +171,31 @@ def roundtrip(shell: str, quoted: str, env: dict[str, str]) -> tuple[int, bytes,
     return 0, actual, completed.stderr.decode("utf-8", "replace")
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Verify POSIX quoting across installed shells."
+    )
+    parser.add_argument(
+        "--require",
+        default="",
+        help="comma-separated shell names that must be discovered (e.g. bash,zsh)",
+    )
+    args = parser.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(errors="backslashreplace")
         except (AttributeError, ValueError):
             pass
     shells = candidate_shells()
+    required = [name.strip().lower() for name in args.require.split(",") if name.strip()]
+    missing = missing_required_shells(shells, required)
+    if missing:
+        print(
+            f"required POSIX shell(s) not found: {', '.join(missing)} "
+            "(set SHELLWORDS_POSIX_SHELLS or MSYS2_ROOT)",
+            file=sys.stderr,
+        )
+        return 1
     if not shells:
         print(
             "no POSIX shells found (set SHELLWORDS_POSIX_SHELLS to explicit paths)",
@@ -150,7 +212,10 @@ def main() -> int:
             if code != 0 or actual != value.encode("utf-8"):
                 failures.append((value, quoted, actual, stderr))
         total_failures += len(failures)
-        print(f"{shell}: {len(CORPUS)} values, {len(failures)} mismatch(es)")
+        print(
+            f"{shell} [{shell_version(shell)}]: "
+            f"{len(CORPUS)} values, {len(failures)} mismatch(es)"
+        )
         for value, quoted, actual, stderr in failures[:10]:
             print(
                 f"  MISMATCH value={value!r} quoted={quoted!r} "

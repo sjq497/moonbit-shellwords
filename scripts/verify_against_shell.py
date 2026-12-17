@@ -138,9 +138,21 @@ CORPUS = [
     "1e3",
     "0x10",
     "1kb",
-    # PowerShell also treats smart single quotes as string delimiters.
+    # PowerShell also treats smart quotes as string delimiters; cover every
+    # code point in the U+2018..U+201E block (single- and double-quote forms).
+    "a\u2018b",
     "a\u2019b",
     "a\u2019 ; Write-Output INJECTED; #",
+    "a\u201ab",
+    "a\u201bb",
+    "a\u201cb",
+    "a\u201db",
+    "a\u201eb",
+    # Leading `+` followed by a numeric-looking token stays a string in
+    # PowerShell argument mode; quote_powershell must not treat it as numeric.
+    "+1",
+    "+1e3",
+    ".foo",
     # zsh's EQUALS option expands a bare leading `=cmd`; quoting must stop it.
     "=ls",
     "=foo:bar",

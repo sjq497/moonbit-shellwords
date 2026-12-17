@@ -1,0 +1,255 @@
+// Tests for shell profiles, render modes and program-position hardening.
+
+///|
+test "profile: concrete profiles map to quoting families" {
+  assert_eq(@shellwords.all_profiles().length(), 11)
+  // Every profile round-trips through its canonical name and exposes
+  // capabilities consistent with its quoting family.
+  for profile in @shellwords.all_profiles() {
+    assert_eq(@shellwords.ShellProfile::parse(profile.name()).unwrap(), profile)
+    assert_eq(
+      profile.supports_native(),
+      profile.family() == @shellwords.Shell::PowerShell,
+    )
+    assert_eq(
+      profile.supports_batch(),
+      profile.family() == @shellwords.Shell::Cmd,
+    )
+  }
+  let zsh = @shellwords.ShellProfile::parse("zsh").unwrap()
+  assert_eq(zsh.name(), "zsh")
+  assert_eq(zsh.family(), @shellwords.Shell::Posix)
+  assert_eq(zsh.supports_native(), false)
+  assert_eq(zsh.supports_batch(), false)
+  let git_bash = @shellwords.ShellProfile::parse("Git Bash").unwrap()
+  assert_eq(git_bash.name(), "git-bash")
+  assert_eq(git_bash.family(), @shellwords.Shell::Posix)
+  let cmd = @shellwords.ShellProfile::parse("cmd.exe").unwrap()
+  assert_eq(cmd.family(), @shellwords.Shell::Cmd)
+  assert_eq(cmd.supports_batch(), true)
+  assert_eq(cmd.supports_native(), false)
+  let ps5 = @shellwords.ShellProfile::parse("powershell.exe").unwrap()
+  assert_eq(ps5, @shellwords.ShellProfile::PowerShell5)
+  assert_eq(ps5.family(), @shellwords.Shell::PowerShell)
+  assert_eq(ps5.supports_native(), true)
+  assert_eq(ps5.supports_batch(), false)
+  let pwsh = @shellwords.ShellProfile::parse("pwsh.exe").unwrap()
+  assert_eq(pwsh, @shellwords.ShellProfile::Pwsh7)
+  assert_eq(pwsh.family(), @shellwords.Shell::PowerShell)
+  assert_eq(@shellwords.ShellProfile::parse("fish"), None)
+}
+
+///|
+test "profile: shell parser accepts paths and concrete aliases" {
+  assert_eq(
+    @shellwords.Shell::parse("/usr/bin/zsh"),
+    Some(@shellwords.Shell::Posix),
+  )
+  assert_eq(
+    @shellwords.Shell::parse("C:\\Program Files\\Git\\bin\\bash.exe"),
+    Some(@shellwords.Shell::Posix),
+  )
+  assert_eq(@shellwords.Shell::parse("mksh"), Some(@shellwords.Shell::Posix))
+  assert_eq(
+    @shellwords.Shell::parse("git-bash"),
+    Some(@shellwords.Shell::Posix),
+  )
+  assert_eq(
+    @shellwords.Shell::parse("powershell5"),
+    Some(@shellwords.Shell::PowerShell),
+  )
+  assert_eq(
+    @shellwords.Shell::parse("pwsh7.exe"),
+    Some(@shellwords.Shell::PowerShell),
+  )
+  assert_eq(
+    @shellwords.Shell::parse("C:\\Windows\\System32\\cmd.exe"),
+    Some(@shellwords.Shell::Cmd),
+  )
+  assert_eq(@shellwords.Shell::parse("auto"), None)
+  assert_eq(@shellwords.Shell::PowerShell.supports_native(), true)
+  assert_eq(@shellwords.Shell::Cmd.supports_batch(), true)
+  assert_eq(@shellwords.Shell::Posix.supports_native(), false)
+}
+
+///|
+test "render mode: names, parsing and strict compatibility" {
+  assert_eq(@shellwords.RenderMode::Language.name(), "language")
+  assert_eq(@shellwords.RenderMode::Native.name(), "native")
+  assert_eq(@shellwords.RenderMode::Batch.name(), "batch")
+  assert_eq(
+    @shellwords.RenderMode::parse("NATIVE"),
+    Some(@shellwords.RenderMode::Native),
+  )
+  assert_eq(
+    @shellwords.RenderMode::parse("default"),
+    Some(@shellwords.RenderMode::Language),
+  )
+  assert_eq(
+    @shellwords.RenderMode::parse("batch"),
+    Some(@shellwords.RenderMode::Batch),
+  )
+  assert_eq(@shellwords.RenderMode::parse("bogus"), None)
+
+  let cmd = @shellwords.Command::new("python").arg("a%b")
+  assert_eq(
+    cmd.try_render_mode(@shellwords.Shell::Cmd, @shellwords.RenderMode::Batch),
+    Ok("python a%%b"),
+  )
+  assert_eq(
+    cmd.try_render_mode(@shellwords.Shell::Cmd, @shellwords.RenderMode::Native),
+    Err(
+      @shellwords.RenderError::UnsupportedMode(
+        @shellwords.RenderMode::Native,
+        @shellwords.Shell::Cmd,
+      ),
+    ),
+  )
+  assert_eq(
+    cmd.try_render_mode(@shellwords.Shell::Posix, @shellwords.RenderMode::Batch),
+    Err(
+      @shellwords.RenderError::UnsupportedMode(
+        @shellwords.RenderMode::Batch,
+        @shellwords.Shell::Posix,
+      ),
+    ),
+  )
+  assert_eq(
+    @shellwords.RenderError::UnsupportedMode(
+      @shellwords.RenderMode::Batch,
+      @shellwords.Shell::Posix,
+    ).describe(),
+    "batch mode is not supported by the posix shell family",
+  )
+  let native = @shellwords.Command::new("python").arg("hello world")
+  assert_eq(
+    native.try_render_mode(
+      @shellwords.Shell::PowerShell,
+      @shellwords.RenderMode::Native,
+    ),
+    Ok(native.render_powershell_native()),
+  )
+  assert_eq(
+    native.try_render_mode(
+      @shellwords.Shell::PowerShell,
+      @shellwords.RenderMode::Language,
+      redirect="a[b].txt",
+    ),
+    Ok("& 'python' 'hello world' | Out-File -LiteralPath 'a[b].txt'"),
+  )
+}
+
+///|
+test "cmd checked rendering rejects CR/LF command injection" {
+  let newline = @shellwords.Command::new("echo").arg("a\n echo PWNED")
+  assert_eq(
+    newline.try_render_mode(
+      @shellwords.Shell::Cmd,
+      @shellwords.RenderMode::Language,
+    ),
+    Err(@shellwords.RenderError::CmdLineBreak),
+  )
+  assert_eq(
+    newline.try_render_mode(
+      @shellwords.Shell::Cmd,
+      @shellwords.RenderMode::Batch,
+    ),
+    Err(@shellwords.RenderError::CmdLineBreak),
+  )
+  assert_eq(
+    @shellwords.Command::new("echo")
+    .arg("ok")
+    .try_render_mode(
+      @shellwords.Shell::Cmd,
+      @shellwords.RenderMode::Language,
+      redirect="out\r\n.txt",
+    ),
+    Err(@shellwords.RenderError::CmdLineBreak),
+  )
+  assert_eq(
+    @shellwords.Command::new("prog\r\nrem").try_render_mode(
+      @shellwords.Shell::Cmd,
+      @shellwords.RenderMode::Language,
+    ),
+    Err(@shellwords.RenderError::CmdLineBreak),
+  )
+  assert_eq(
+    @shellwords.RenderError::CmdLineBreak.describe(),
+    "CR/LF is not representable in a cmd.exe command line",
+  )
+  // Other shells may legitimately carry newlines inside single/double quotes.
+  assert_eq(
+    @shellwords.Command::new("printf")
+    .arg("a\nb")
+    .try_render_mode(@shellwords.Shell::Posix, @shellwords.RenderMode::Language),
+    Ok("printf 'a\nb'"),
+  )
+  // Unchecked batch rendering fails closed with a harmless rem line.
+  let rem_line = "rem shellwords: CR/LF is not valid in a batch file"
+  assert_eq(
+    @shellwords.Command::new("echo").arg("a\nb").render_cmd_batch(),
+    rem_line,
+  )
+  assert_eq(@shellwords.Command::new("a\nb").render_cmd_batch(), rem_line)
+  assert_eq(
+    @shellwords.Command::new("echo").render_cmd_batch(redirect="a\r\nb"),
+    rem_line,
+  )
+  assert_eq(@shellwords.quote_cmd_batch("a\r\nb"), "ab")
+}
+
+///|
+test "cmd program position: leading @ with embedded quote is caret-escaped" {
+  let payload = "@x\"&echo PWNED&rem \""
+  let cmd = @shellwords.Command::new(payload).arg("ARG")
+  assert_eq(
+    cmd.render(@shellwords.Shell::Cmd),
+    "^\"@x\\^\"^&echo^ PWNED^&rem^ \\^\"^\" ARG",
+  )
+  assert_eq(
+    cmd.render_cmd_batch(),
+    "^\"@x\\^\"^&echo^ PWNED^&rem^ \\^\"^\" ARG",
+  )
+  // Plain reserved names keep their simple double-quoted form.
+  assert_eq(
+    @shellwords.Command::new("@foo").arg("ARG").render(@shellwords.Shell::Cmd),
+    "\"@foo\" ARG",
+  )
+  assert_eq(
+    @shellwords.Command::new("if").arg("ARG").render(@shellwords.Shell::Cmd),
+    "\"if\" ARG",
+  )
+  // Batch percent doubling still applies after the caret layer.
+  assert_eq(
+    @shellwords.Command::new("@x\"&%PATH%").render_cmd_batch(),
+    "^\"@x\\^\"^&%%PATH%%^\"",
+  )
+}
+
+///|
+test "posix program position: zsh precommand modifiers are forced external" {
+  for word in ["noglob", "-"] {
+    assert_eq(
+      @shellwords.Command::new(word).arg("ARG").render(@shellwords.Shell::Posix),
+      "command '" + word + "' ARG",
+    )
+  }
+  // Builtins remain in the documented builtin-precedence boundary.
+  assert_eq(
+    @shellwords.Command::new("builtin")
+    .arg("ARG")
+    .render(@shellwords.Shell::Posix),
+    "builtin ARG",
+  )
+  assert_eq(
+    @shellwords.Command::new("exec").arg("ARG").render(@shellwords.Shell::Posix),
+    "exec ARG",
+  )
+  // Ordinary programs are untouched.
+  assert_eq(
+    @shellwords.Command::new("git")
+    .arg("status")
+    .render(@shellwords.Shell::Posix),
+    "git status",
+  )
+}

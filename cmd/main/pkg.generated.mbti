@@ -6,9 +6,13 @@ package "sjq497/shellwords/cmd/main"
 // Errors
 
 // Types and methods
+type CliResult
+
 type Flags
 
 type Parsed
+
+type Target
 
 // Type aliases
 
