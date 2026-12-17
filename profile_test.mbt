@@ -70,9 +70,31 @@ test "profile: shell parser accepts paths and concrete aliases" {
     @shellwords.Shell::parse("C:\\Windows\\System32\\cmd.exe"),
     Some(@shellwords.Shell::Cmd),
   )
-  // Ambiguous bare aliases are not applied to full paths.
+  // Ambiguous bare aliases are not applied to paths or `.exe` names.
   assert_eq(@shellwords.Shell::parse("/usr/bin/ps"), None)
   assert_eq(@shellwords.Shell::parse("/usr/bin/win"), None)
+  assert_eq(@shellwords.Shell::parse("ps.exe"), None)
+  assert_eq(@shellwords.Shell::parse("ps1.exe"), None)
+  assert_eq(@shellwords.Shell::parse("win.exe"), None)
+  assert_eq(@shellwords.Shell::parse("shell.exe"), None)
+  assert_eq(@shellwords.Shell::parse("ps7.exe"), None)
+  assert_eq(
+    @shellwords.Shell::parse("pwsh7.exe"),
+    Some(@shellwords.Shell::PowerShell),
+  )
+  assert_eq(
+    @shellwords.Shell::parse("powershell.exe"),
+    Some(@shellwords.Shell::PowerShell),
+  )
+  assert_eq(
+    @shellwords.Shell::parse("pwsh.exe"),
+    Some(@shellwords.Shell::PowerShell),
+  )
+  assert_eq(
+    @shellwords.Shell::parse("bash.exe"),
+    Some(@shellwords.Shell::Posix),
+  )
+  assert_eq(@shellwords.Shell::parse("cmd.exe"), Some(@shellwords.Shell::Cmd))
   assert_eq(
     @shellwords.Shell::parse("/usr/bin/pwsh"),
     Some(@shellwords.Shell::PowerShell),

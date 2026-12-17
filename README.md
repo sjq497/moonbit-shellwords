@@ -51,7 +51,7 @@ moon add sjq497/shellwords
 
 ```moonbit
 import {
-  "sjq497/shellwords@0.3.0",
+  "sjq497/shellwords@0.3.1",
 }
 ```
 

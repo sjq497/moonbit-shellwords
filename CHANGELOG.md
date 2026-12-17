@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-12-17
+
+### Fixed
+
+- `Shell::parse` now treats any selector with an `.exe` suffix as a path-style
+  input, not only selectors containing `/` or `\`. This closes the remaining
+  ambiguity where `ps.exe`, `win.exe`, `ps1.exe`, `shell.exe` or `ps7.exe`
+  matched short family aliases after `.exe` normalization; `ps.exe` is a real
+  process-viewer executable in Git/MSYS. Unambiguous names such as
+  `powershell.exe`, `pwsh.exe`, `cmd.exe`, `bash.exe` and `pwsh7.exe` remain
+  accepted. `/usr/bin/ps` and the `.exe` edge cases are covered by library and
+  CLI regression tests.
+
 ## [0.3.0] - 2026-12-17
 
 ### Security

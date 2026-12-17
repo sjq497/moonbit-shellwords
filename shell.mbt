@@ -195,16 +195,22 @@ fn has_path_separator(text : String) -> Bool {
 }
 
 ///|
+/// Whether `text` ends with an executable `.exe` suffix (case-insensitive).
+fn has_exe_suffix(text : String) -> Bool {
+  text.to_lower().has_suffix(".exe")
+}
+
+///|
 /// Short table of accepted aliases, used by the command line interface.
 ///
 /// Also accepts executable paths (`/bin/zsh`, `powershell.exe`,
-/// `C:\Program Files\PowerShell\7\pwsh.exe`) and family aliases. Path inputs
-/// only match unambiguous executable names, so `/usr/bin/ps` is not mistaken
-/// for PowerShell.
+/// `C:\Program Files\PowerShell\7\pwsh.exe`) and family aliases. Path and
+/// `.exe` inputs only match unambiguous executable names, so `/usr/bin/ps`,
+/// `ps.exe` and `win.exe` are not mistaken for shell families.
 pub fn Shell::parse(text : String) -> Shell? {
   let raw = text.trim().to_owned()
   let token = normalize_shell_token(raw)
-  if has_path_separator(raw) {
+  if has_path_separator(raw) || has_exe_suffix(raw) {
     match token {
       "posix"
       | "sh"
@@ -217,16 +223,14 @@ pub fn Shell::parse(text : String) -> Shell? {
       | "git-bash"
       | "git bash"
       | "gitbash"
-      | "git_bash"
       | "msys"
       | "msys2"
       | "ucrt64"
       | "clang64"
       | "clangarm64" => Some(Posix)
-      "cmd" | "cmdline" => Some(Cmd)
+      "cmd" => Some(Cmd)
       "powershell"
       | "pwsh"
-      | "ps5"
       | "powershell5"
       | "powershell5.1"
       | "powershell 5"
@@ -235,7 +239,6 @@ pub fn Shell::parse(text : String) -> Shell? {
       | "pwsh 7"
       | "powershell7"
       | "powershell 7"
-      | "winps"
       | "windowspowershell"
       | "windows powershell"
       | "windows powershell 5"
