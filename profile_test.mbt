@@ -196,6 +196,19 @@ test "cmd checked rendering rejects CR/LF command injection" {
     rem_line,
   )
   assert_eq(@shellwords.quote_cmd_batch("a\r\nb"), "ab")
+  // Checked join uses the same cmd boundary; other families keep newlines.
+  assert_eq(
+    @shellwords.Shell::Cmd.try_join(["echo", "a\n echo PWNED"]),
+    Err(@shellwords.RenderError::CmdLineBreak),
+  )
+  assert_eq(
+    @shellwords.Shell::Cmd.try_join(["a\rb", "ARG"]),
+    Err(@shellwords.RenderError::CmdLineBreak),
+  )
+  assert_eq(
+    @shellwords.Shell::Posix.try_join(["echo", "a\nb"]),
+    Ok("echo 'a\nb'"),
+  )
 }
 
 ///|

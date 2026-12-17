@@ -10,21 +10,34 @@ struct CliResult {
   stdout : String
   stderr : String
   exit_code : Int32
+  /// Whether stdout should be printed even when it is the empty string
+  /// (for example `split "''"` produces one empty word and must emit a line).
+  has_stdout : Bool
 }
 
 ///|
 fn success_result(stdout : String) -> CliResult {
-  { stdout, stderr: "", exit_code: 0, }
+  { stdout, stderr: "", exit_code: 0, has_stdout: true, }
+}
+
+///|
+fn silent_success() -> CliResult {
+  { stdout: "", stderr: "", exit_code: 0, has_stdout: false, }
 }
 
 ///|
 fn usage_result() -> CliResult {
-  { stdout: usage, stderr: "", exit_code: 0, }
+  { stdout: usage, stderr: "", exit_code: 0, has_stdout: true, }
 }
 
 ///|
 fn failure_result(message : String, exit_code : Int32) -> CliResult {
-  { stdout: "", stderr: "shellwords: " + message + "\n\n" + usage, exit_code, }
+  {
+    stdout: "",
+    stderr: "shellwords: " + message + "\n\n" + usage,
+    exit_code,
+    has_stdout: false,
+  }
 }
 
 ///|
@@ -43,15 +56,23 @@ fn split_result(line : String, comments : Bool, json : Bool) -> CliResult {
     @lib.split(line)
   }
   match result {
-    Ok(words) => {
-      let output = if json { json_array(words) } else { words.join("\n") }
-      success_result(output)
-    }
+    Ok(words) =>
+      if json {
+        success_result(json_array(words))
+      } else if words.length() == 0 {
+        // Blank input has no words: print nothing, not even a blank line.
+        silent_success()
+      } else {
+        // `words.join("\n")` is empty for a single empty word; keep the
+        // has_stdout flag so `finish` still emits the required blank line.
+        success_result(words.join("\n"))
+      }
     Err(error) => {
       let failure : CliResult = {
         stdout: "",
         stderr: "shellwords: " + error.describe(),
         exit_code: 2,
+        has_stdout: false,
       }
       failure
     }
@@ -107,37 +128,45 @@ fn quote_output(
 }
 
 ///|
-/// `join` renders argv (program first) for the selected family.
+/// `join` renders argv (program first) for the selected family using the
+/// checked `Shell::try_join` path, so NUL and cmd CR/LF are rejected before an
+/// unsafe command line can be printed.
 fn join_output(
   values : Array[String],
   target : Target?,
   show_all : Bool,
   json : Bool,
-) -> String {
+) -> Result[String, String] {
   if show_all {
     if json {
       let entries : Array[(String, String)] = []
       for current in @lib.all_shells() {
-        entries.push((current.name(), json_string(current.join(values))))
+        match current.try_join(values) {
+          Ok(line) => entries.push((current.name(), json_string(line)))
+          Err(error) =>
+            return Err("\{error.describe()} (target: \{current.name()})")
+        }
       }
-      json_object(entries)
+      Ok(json_object(entries))
     } else {
       let lines : Array[String] = []
       for current in @lib.all_shells() {
-        lines.push(current.name() + ": " + current.join(values))
+        match current.try_join(values) {
+          Ok(line) => lines.push(current.name() + ": " + line)
+          Err(error) =>
+            return Err("\{error.describe()} (target: \{current.name()})")
+        }
       }
-      lines.join("\n")
+      Ok(lines.join("\n"))
     }
   } else {
     let chosen = match target {
-      Some(value) => value.family
-      None => return ""
+      Some(value) => value
+      None => return Ok("")
     }
-    let line = chosen.join(values)
-    if json {
-      json_string(line)
-    } else {
-      line
+    match chosen.family.try_join(values) {
+      Ok(line) => if json { Ok(json_string(line)) } else { Ok(line) }
+      Err(error) => Err("\{error.describe()} (target: \{chosen.name})")
     }
   }
 }
@@ -201,7 +230,10 @@ fn dispatch_result(
       if positional.length() == 0 {
         return failure_result("join needs at least one argument", 1)
       }
-      success_result(join_output(positional, target, flags.all, flags.json))
+      match join_output(positional, target, flags.all, flags.json) {
+        Ok(output) => success_result(output)
+        Err(message) => failure_result(message, 1)
+      }
     }
     "render" => {
       if positional.length() == 0 {
@@ -267,7 +299,7 @@ fn run_text(args : Array[String], env : Map[String, String]) -> CliResult {
 
 ///|
 fn finish(result : CliResult) -> Unit {
-  if result.stdout != "" {
+  if result.has_stdout {
     println(result.stdout)
   }
   if result.stderr != "" {

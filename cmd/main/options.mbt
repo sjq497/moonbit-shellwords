@@ -317,9 +317,10 @@ fn is_windows_env(env : Map[String, String]) -> Bool {
 ///
 /// This is intentionally only used for `--shell auto`: inherited variables can
 /// be stale when shells are nested, so callers that need certainty should pass
-/// an explicit `--shell` target. The order handles common non-nested setups:
-/// MSYS/Git Bash (`MSYSTEM`), pwsh 7 / Windows PowerShell hints, `SHELL` on
-/// POSIX, then cmd.exe (`PROMPT`/`ComSpec`).
+/// an explicit `--shell` target. The order handles common setups: MSYS/Git
+/// Bash (`MSYSTEM`), PowerShell 7+ module paths (which survive when pwsh is
+/// launched from bash/zsh), `SHELL` on POSIX, then cmd.exe (`PROMPT`/`ComSpec`)
+/// and Windows PowerShell 5.1's module path when cmd's `PROMPT` is absent.
 fn detect_profile_from_env(env : Map[String, String]) -> @lib.ShellProfile? {
   match env_value(env, "MSYSTEM") {
     Some(msystem) => {
@@ -336,6 +337,24 @@ fn detect_profile_from_env(env : Map[String, String]) -> @lib.ShellProfile? {
     }
     None => ()
   }
+  if is_windows_env(env) {
+    match env_value(env, "PSModulePath") {
+      Some(module_path) =>
+        if contains_case_insensitive(module_path, "program files\\powershell\\") ||
+          contains_case_insensitive(module_path, "microsoft.powershell") {
+          return Some(@lib.ShellProfile::Pwsh7)
+        }
+      None => ()
+    }
+  } else {
+    match env_value(env, "PSModulePath") {
+      Some(module_path) =>
+        if contains_case_insensitive(module_path, "powershell") {
+          return Some(@lib.ShellProfile::Pwsh7)
+        }
+      None => ()
+    }
+  }
   match env_value(env, "SHELL") {
     Some(shell_path) =>
       match @lib.ShellProfile::parse(shell_path) {
@@ -346,11 +365,7 @@ fn detect_profile_from_env(env : Map[String, String]) -> @lib.ShellProfile? {
   }
   if is_windows_env(env) {
     match env_value(env, "PSModulePath") {
-      Some(module_path) => {
-        if contains_case_insensitive(module_path, "program files\\powershell\\") ||
-          contains_case_insensitive(module_path, "microsoft.powershell") {
-          return Some(@lib.ShellProfile::Pwsh7)
-        }
+      Some(module_path) =>
         if contains_case_insensitive(module_path, "windowspowershell") {
           // PowerShell 5.1 and cmd.exe both inherit a WindowsPowerShell module
           // path; only choose PowerShell 5.1 when cmd's PROMPT is absent.
@@ -358,7 +373,6 @@ fn detect_profile_from_env(env : Map[String, String]) -> @lib.ShellProfile? {
             return Some(@lib.ShellProfile::PowerShell5)
           }
         }
-      }
       None => ()
     }
     if env_value(env, "PROMPT") is Some(_) {
@@ -366,14 +380,6 @@ fn detect_profile_from_env(env : Map[String, String]) -> @lib.ShellProfile? {
     }
     if env_value(env, "COMSPEC") is Some(_) {
       return Some(@lib.ShellProfile::Cmd)
-    }
-  } else {
-    match env_value(env, "PSModulePath") {
-      Some(module_path) =>
-        if contains_case_insensitive(module_path, "powershell") {
-          return Some(@lib.ShellProfile::Pwsh7)
-        }
-      None => ()
     }
   }
   None

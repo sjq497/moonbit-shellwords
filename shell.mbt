@@ -285,13 +285,24 @@ pub fn Shell::join_args(self : Shell, args : Array[String]) -> String {
 
 ///|
 /// Checked version of `join`: reject U+0000 in the program or any argument
-/// before rendering an operating-system command line.
+/// before rendering an operating-system command line. For `Cmd`, CR/LF in any
+/// argument is also rejected with `CmdLineBreak` because cmd.exe treats it as
+/// a command separator even inside quotes.
 pub fn Shell::try_join(
   self : Shell,
   args : Array[String],
 ) -> Result[String, RenderError] {
   match check_argv(args) {
     Err(error) => Err(error)
-    Ok(_) => Ok(render_argv(self, args))
+    Ok(_) => {
+      if self == Cmd {
+        for arg in args {
+          if contains_cmd_line_break(arg) {
+            return Err(CmdLineBreak)
+          }
+        }
+      }
+      Ok(render_argv(self, args))
+    }
   }
 }

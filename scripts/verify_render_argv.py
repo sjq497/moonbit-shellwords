@@ -522,6 +522,17 @@ def main(argv: list[str] | None = None) -> int:
                 fail(label, "CLI accepted CR/LF in a cmd.exe command line")
             else:
                 print(f"OK   [{label}]")
+        for label, extra in [
+            ("join cmd newline rejection", ["--shell", "cmd"]),
+            ("join --all newline rejection", ["--all"]),
+        ]:
+            rejected = run_cli_raw(
+                ["join", *extra, "--", "echo", newline_payload]
+            )
+            if rejected.returncode == 0:
+                fail(label, "CLI accepted CR/LF in a cmd join")
+            else:
+                print(f"OK   [{label}]")
 
         # 5. Program-position tests with fake programs in an isolated directory.
         fake_bin = os.path.join(work, "fakebin")

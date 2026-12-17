@@ -424,6 +424,18 @@ test "cli: run_text reports stdout, stderr and exit codes" {
   let empty_split = run_text(["split", "   "], env)
   assert_eq(empty_split.exit_code, 0)
   assert_eq(empty_split.stdout, "")
+  assert_eq(empty_split.has_stdout, false)
+
+  // One empty word must still produce one output line; zero words produce none.
+  let one_empty = run_text(["split", "''"], env)
+  assert_eq(one_empty.exit_code, 0)
+  assert_eq(one_empty.stdout, "")
+  assert_eq(one_empty.has_stdout, true)
+  let one_empty_json = run_text(["split", "--json", "''"], env)
+  assert_eq(one_empty_json.stdout, "[\"\"]")
+  assert_eq(one_empty_json.has_stdout, true)
+  let no_words_json = run_text(["split", "--json", "   "], env)
+  assert_eq(no_words_json.stdout, "[]")
 
   let help = run_text(["split", "--help"], env)
   assert_eq(help.exit_code, 0)
@@ -451,6 +463,33 @@ test "cli: JSON output paths" {
     env,
   )
   assert_eq(join_json.stdout, "\"& 'if' x\"")
+  // join uses the checked API: cmd CR/LF is rejected for one target and --all.
+  let join_newline = run_text(
+    ["join", "--shell", "cmd", "--", "echo", "a\n echo PWNED"],
+    env,
+  )
+  assert_eq(join_newline.exit_code, 1)
+  assert_true(
+    join_newline.stderr.has_prefix(
+      "shellwords: CR/LF is not representable in a cmd.exe command line",
+    ),
+  )
+  let join_all_newline = run_text(
+    ["join", "--all", "--", "echo", "a\n echo PWNED"],
+    env,
+  )
+  assert_eq(join_all_newline.exit_code, 1)
+  assert_true(
+    join_all_newline.stderr.has_prefix(
+      "shellwords: CR/LF is not representable in a cmd.exe command line",
+    ),
+  )
+  let join_posix_newline = run_text(
+    ["join", "--shell", "posix", "echo", "a\nb"],
+    env,
+  )
+  assert_eq(join_posix_newline.exit_code, 0)
+  assert_eq(join_posix_newline.stdout, "echo 'a\nb'")
 }
 
 ///|
@@ -571,6 +610,16 @@ test "cli: environment auto detection covers supported terminals" {
   assert_eq(
     detect_profile_from_env(test_env([("SHELL", "/usr/bin/zsh")])),
     Some(@lib.ShellProfile::Zsh),
+  )
+  // PowerShell launched from bash/zsh keeps SHELL but sets PSModulePath.
+  assert_eq(
+    detect_profile_from_env(
+      test_env([
+        ("SHELL", "/bin/bash"),
+        ("PSModulePath", "/opt/microsoft/powershell/7/Modules"),
+      ]),
+    ),
+    Some(@lib.ShellProfile::Pwsh7),
   )
   assert_eq(
     detect_profile_from_env(

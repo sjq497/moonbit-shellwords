@@ -20,10 +20,11 @@ All notable changes to this project are documented here. The format follows
   pasted into cmd.exe or PowerShell.
 - Fixed `cmd.exe` CR/LF command injection in checked rendering: a newline in a
   program, argument or redirect path could start a new command line even inside
-  double quotes. `Command::try_render_mode`/`try_render` now return
-  `RenderError::CmdLineBreak` for Cmd targets; unchecked `render_cmd_batch`
-  returns a harmless `rem` line and `quote_cmd_batch` strips CR/LF. CLI
-  `render --shell cmd` rejects these inputs with exit code 1.
+  double quotes. `Command::try_render_mode`/`try_render` and
+  `Shell::try_join` now return `RenderError::CmdLineBreak` for Cmd targets;
+  unchecked `render_cmd_batch` returns a harmless `rem` line and
+  `quote_cmd_batch` strips CR/LF. CLI `render --shell cmd`, `join --shell cmd`
+  and `join --all` reject these inputs with exit code 1.
 
 ### Added
 
@@ -64,6 +65,9 @@ All notable changes to this project are documented here. The format follows
   `D:\msys2` path.
 - Unknown subcommands are reported before option errors; `--shell`/`--redirect`
   missing-value diagnostics no longer swallow a following option.
+- CLI `split "''"` again prints one blank line (one empty word) while blank
+  input produces no output; `CliResult` carries an explicit `has_stdout` flag
+  instead of inferring "no output" from an empty string.
 - README anchor/link fixes, refreshed API tables, 72-value verification corpus
   (all U+2018–U+201E smart quotes and `+`-prefixed numeric-looking values),
   and updated test/CI counts.
