@@ -72,6 +72,16 @@ def safe_values() -> list[str]:
     ]
 
 
+def posix_render_values() -> list[str]:
+    """Values safe for all POSIX render paths (only NUL is excluded).
+
+    ``%`` and newlines are ordinary characters in POSIX quoting; excluding
+    them from the generic corpus would hide POSIX regressions even though the
+    cmd/PowerShell native paths cannot carry them.
+    """
+    return [value for value in CORPUS if "\x00" not in value]
+
+
 def powershell_executables() -> list[tuple[str, str]]:
     """Discover PowerShell on every OS (PS 5.1 only exists on Windows)."""
     result: list[tuple[str, str]] = []
@@ -260,6 +270,16 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="fail when Windows PowerShell 5.1 is not discovered",
     )
+    parser.add_argument(
+        "--require-cmd",
+        action="store_true",
+        help="fail when the cmd.exe checks cannot run (non-Windows host)",
+    )
+    parser.add_argument(
+        "--allow-skip",
+        action="store_true",
+        help="allow cmd.exe checks to be skipped on non-Windows hosts",
+    )
     args = parser.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
         try:
@@ -274,6 +294,16 @@ def main(argv: list[str] | None = None) -> int:
     powershells = powershell_executables()
     if args.require_posix and not posix_shells:
         print("required POSIX shells were not discovered", file=sys.stderr)
+        return 1
+    if args.require_cmd and os.name != "nt":
+        print("required cmd.exe is only available on Windows", file=sys.stderr)
+        return 1
+    if os.name != "nt" and not args.allow_skip and not args.require_cmd:
+        print(
+            "cmd.exe checks are Windows-only; pass --allow-skip to skip them "
+            "explicitly or --require-cmd to make this a failure",
+            file=sys.stderr,
+        )
         return 1
     if args.require_pwsh and not any(
         label.startswith("pwsh") for label, _ in powershells
@@ -320,12 +350,16 @@ def main(argv: list[str] | None = None) -> int:
     try:
         # 1. Command::render(Posix) across every available POSIX shell.
         if posix_shells:
-            command = [posix_program, dump, *values]
+            # POSIX renderer must carry `%`, `--%` and newline values too:
+            # they are ordinary data in POSIX quoting. Only command-line
+            # length or the chosen shell can reject them, not quoting rules.
+            posix_values = posix_render_values()
+            command = [posix_program, dump, *posix_values]
             rendered = render_with_cli("posix", command)
             for shell in posix_shells:
                 env = shell_environment(shell, posix_shells)
                 completed = run_posix(shell, rendered, env, work)
-                check_json_stdout(f"render posix via {shell}", completed, values)
+                check_json_stdout(f"render posix via {shell}", completed, posix_values)
         else:
             print("SKIP [render posix] no POSIX shells found")
 
@@ -376,7 +410,8 @@ def main(argv: list[str] | None = None) -> int:
                 os.unlink(batch_path)
             check_json_stdout("render cmd batch via cmd.exe", completed, batch_values)
         else:
-            print("SKIP [render cmd] Windows only")
+            print("SKIP [render cmd] Windows only"
+                  + (" (allowed by --allow-skip)" if args.allow_skip else ""))
 
         # 3. Command::render(PowerShell) language-level quoting via a function
         #    probe, so Windows PowerShell 5.1 native marshaling is not involved.
@@ -482,6 +517,33 @@ def main(argv: list[str] | None = None) -> int:
                 )
             else:
                 print("OK   [batch Ctrl-Z rejection]")
+            rejected_direct = run_cli_raw(
+                [
+                    "render",
+                    "--shell",
+                    "cmd",
+                    "--",
+                    "echo",
+                    ctrlz_payload,
+                ]
+            )
+            if rejected_direct.returncode == 0:
+                fail(
+                    "cmd direct Ctrl-Z rejection",
+                    "CLI accepted U+001A in cmd render output",
+                )
+            else:
+                print("OK   [cmd direct Ctrl-Z rejection]")
+            rejected_quote = run_cli_raw(
+                ["quote", "--shell", "cmd", ctrlz_payload]
+            )
+            if rejected_quote.returncode == 0:
+                fail(
+                    "cmd quote Ctrl-Z rejection",
+                    "CLI accepted U+001A in cmd quote output",
+                )
+            else:
+                print("OK   [cmd quote Ctrl-Z rejection]")
         smart_payload = 'a\u201c| cmd /c echo PWNED #\u201c'
         rejected = run_cli_raw(
             [

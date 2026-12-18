@@ -143,9 +143,9 @@ pub fn ShellProfile::supports_batch(self : ShellProfile) -> Bool {
 }
 
 ///|
-/// Parse a concrete profile name, alias, or executable path.
-pub fn ShellProfile::parse(text : String) -> ShellProfile? {
-  match normalize_shell_token(text) {
+/// Bare profile names and aliases accepted without a path or `.exe` suffix.
+fn bare_profile_alias(token : String) -> ShellProfile? {
+  match token {
     "sh" => Some(Sh)
     "bash" => Some(Bash)
     "dash" => Some(Dash)
@@ -178,6 +178,55 @@ pub fn ShellProfile::parse(text : String) -> ShellProfile? {
 }
 
 ///|
+/// Unambiguous profile names accepted in path style (a selector containing a
+/// path separator or a `.exe` suffix).
+///
+/// Short or host-ambiguous aliases such as `ps`, `ps5`, `ps7`, `win`, `winps`,
+/// `cmdline`, `git_bash` and `gitforwindows` are deliberately absent: real
+/// executables with those names exist (for example `/usr/bin/ps`), so path
+/// style inputs only accept shell-specific executable names.
+fn path_profile_alias(token : String) -> ShellProfile? {
+  match token {
+    "sh" => Some(Sh)
+    "bash" => Some(Bash)
+    "dash" => Some(Dash)
+    "zsh" => Some(Zsh)
+    "ksh" | "ksh93" => Some(Ksh)
+    "mksh" => Some(Mksh)
+    "git-bash" | "git bash" | "gitbash" => Some(GitBash)
+    "msys" | "msys2" | "ucrt64" | "clang64" | "clangarm64" => Some(Msys2)
+    "cmd" => Some(Cmd)
+    "powershell"
+    | "powershell5"
+    | "powershell5.1"
+    | "powershell 5"
+    | "powershell 5.1"
+    | "windowspowershell"
+    | "windows powershell"
+    | "windows powershell 5"
+    | "windows powershell 5.1" => Some(PowerShell5)
+    "pwsh7" | "pwsh" | "pwsh 7" | "powershell7" | "powershell 7" => Some(Pwsh7)
+    _ => None
+  }
+}
+
+///|
+/// Parse a concrete profile name, alias, or executable path.
+///
+/// Bare aliases (`ps5`, `winps`, `cmdline`, `git_bash`, ...) and path-style or
+/// `.exe` selectors share the same unambiguous subset as [`Shell::parse`];
+/// ambiguous short names are rejected once the input looks like a path.
+pub fn ShellProfile::parse(text : String) -> ShellProfile? {
+  let raw = text.trim().to_owned()
+  let token = normalize_shell_token(raw)
+  if has_path_separator(raw) || has_exe_suffix(raw) {
+    path_profile_alias(token)
+  } else {
+    bare_profile_alias(token)
+  }
+}
+
+///|
 /// All concrete profiles, in documentation order.
 pub fn all_profiles() -> Array[ShellProfile] {
   [Sh, Bash, Dash, Zsh, Ksh, Mksh, GitBash, Msys2, Cmd, PowerShell5, Pwsh7]
@@ -204,90 +253,31 @@ fn has_exe_suffix(text : String) -> Bool {
 /// Short table of accepted aliases, used by the command line interface.
 ///
 /// Also accepts executable paths (`/bin/zsh`, `powershell.exe`,
-/// `C:\Program Files\PowerShell\7\pwsh.exe`) and family aliases. Path and
-/// `.exe` inputs only match unambiguous executable names, so `/usr/bin/ps`,
-/// `ps.exe` and `win.exe` are not mistaken for shell families.
+/// `C:\Program Files\PowerShell\7\pwsh.exe`) and family aliases. Profile names
+/// are resolved through [`ShellProfile::parse`], so both parsers agree on every
+/// alias and path form. `Shell::parse` additionally keeps the family-only bare
+/// aliases `posix`/`shell`, `win`/`windows` and `ps`/`ps1`. Path and `.exe`
+/// inputs only match unambiguous executable names, so `/usr/bin/ps`, `ps.exe`
+/// and `win.exe` are not mistaken for shell families.
 pub fn Shell::parse(text : String) -> Shell? {
-  let raw = text.trim().to_owned()
-  let token = normalize_shell_token(raw)
-  if has_path_separator(raw) || has_exe_suffix(raw) {
-    match token {
-      "posix"
-      | "sh"
-      | "bash"
-      | "dash"
-      | "zsh"
-      | "ksh"
-      | "ksh93"
-      | "mksh"
-      | "git-bash"
-      | "git bash"
-      | "gitbash"
-      | "msys"
-      | "msys2"
-      | "ucrt64"
-      | "clang64"
-      | "clangarm64" => Some(Posix)
-      "cmd" => Some(Cmd)
-      "powershell"
-      | "pwsh"
-      | "powershell5"
-      | "powershell5.1"
-      | "powershell 5"
-      | "powershell 5.1"
-      | "pwsh7"
-      | "pwsh 7"
-      | "powershell7"
-      | "powershell 7"
-      | "windowspowershell"
-      | "windows powershell"
-      | "windows powershell 5"
-      | "windows powershell 5.1" => Some(PowerShell)
-      _ => None
-    }
-  } else {
-    match token {
-      "posix"
-      | "sh"
-      | "shell"
-      | "bash"
-      | "dash"
-      | "zsh"
-      | "ksh"
-      | "ksh93"
-      | "mksh"
-      | "git-bash"
-      | "git bash"
-      | "gitbash"
-      | "git_bash"
-      | "gitforwindows"
-      | "git for windows"
-      | "msys"
-      | "msys2"
-      | "ucrt64"
-      | "clang64"
-      | "clangarm64" => Some(Posix)
-      "cmd" | "cmdline" | "windows" | "win" => Some(Cmd)
-      "powershell"
-      | "pwsh"
-      | "ps"
-      | "ps1"
-      | "ps5"
-      | "powershell5"
-      | "powershell5.1"
-      | "powershell 5"
-      | "powershell 5.1"
-      | "pwsh7"
-      | "pwsh 7"
-      | "powershell7"
-      | "powershell 7"
-      | "ps7"
-      | "winps"
-      | "windowspowershell"
-      | "windows powershell"
-      | "windows powershell 5"
-      | "windows powershell 5.1" => Some(PowerShell)
-      _ => None
+  match ShellProfile::parse(text) {
+    Some(profile) => Some(profile.family())
+    None => {
+      let raw = text.trim().to_owned()
+      let token = normalize_shell_token(raw)
+      if has_path_separator(raw) || has_exe_suffix(raw) {
+        match token {
+          "posix" => Some(Posix)
+          _ => None
+        }
+      } else {
+        match token {
+          "posix" | "shell" => Some(Posix)
+          "windows" | "win" => Some(Cmd)
+          "ps" | "ps1" => Some(PowerShell)
+          _ => None
+        }
+      }
     }
   }
 }

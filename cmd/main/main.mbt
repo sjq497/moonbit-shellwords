@@ -80,15 +80,54 @@ fn split_result(line : String, comments : Bool, json : Bool) -> CliResult {
 }
 
 ///|
+/// Why the CLI cannot safely print a quoted value: NUL cannot appear in an OS
+/// argv, CR/LF ends a cmd.exe command line even inside double quotes, and
+/// U+001A is a line/command separator in `.bat`/`.cmd` files. The CLI is used
+/// to generate command fragments that may be written to a `.cmd` file, so it
+/// fails closed on all three for cmd targets (and for the cmd column of
+/// `--all`).
+fn quote_unsupported_reason(value : String, shell : @lib.Shell?) -> String? {
+  for c in value {
+    if c.to_int() == 0 {
+      return Some("NUL is not representable in an OS command line")
+    }
+  }
+  match shell {
+    Some(@lib.Shell::Cmd) =>
+      for c in value {
+        if c == '\n' || c == '\r' {
+          return Some("CR/LF is not representable in a cmd.exe command line")
+        }
+        if c.to_int() == 0x1A {
+          return Some(
+            "U+001A is not representable in a batch file; use render --batch for .bat/.cmd output",
+          )
+        }
+      }
+    _ => ()
+  }
+  None
+}
+
+///|
 /// `quote` produces one quoted value per line for the selected family. With
-/// `--all` every family is shown instead, prefixed with its name.
+/// `--all` every family is shown instead, prefixed with its name. The CLI
+/// validates values before printing: NUL is rejected for every target and
+/// cmd's CR/LF and U+001A are rejected for cmd and `--all` (the quoted text
+/// would end the line or start a second command if pasted into a `.cmd` file).
 fn quote_output(
   values : Array[String],
   target : Target?,
   show_all : Bool,
   json : Bool,
-) -> String {
+) -> Result[String, String] {
   if show_all {
+    for value in values {
+      match quote_unsupported_reason(value, Some(@lib.Shell::Cmd)) {
+        Some(message) => return Err(message)
+        None => ()
+      }
+    }
     if json {
       let entries : Array[(String, String)] = []
       for current in @lib.all_shells() {
@@ -98,7 +137,7 @@ fn quote_output(
         }
         entries.push((current.name(), json_array(parts)))
       }
-      json_object(entries)
+      Ok(json_object(entries))
     } else {
       let lines : Array[String] = []
       for current in @lib.all_shells() {
@@ -108,21 +147,27 @@ fn quote_output(
         }
         lines.push(current.name() + ": " + parts.join(" "))
       }
-      lines.join("\n")
+      Ok(lines.join("\n"))
     }
   } else {
     let chosen = match target {
-      Some(value) => value.family
-      None => return ""
+      Some(value) => value
+      None => return Ok("")
+    }
+    for value in values {
+      match quote_unsupported_reason(value, Some(chosen.family)) {
+        Some(message) => return Err(message)
+        None => ()
+      }
     }
     let quoted : Array[String] = []
     for value in values {
-      quoted.push(chosen.quote(value))
+      quoted.push(chosen.family.quote(value))
     }
     if json {
-      json_array(quoted)
+      Ok(json_array(quoted))
     } else {
-      quoted.join("\n")
+      Ok(quoted.join("\n"))
     }
   }
 }
@@ -182,6 +227,31 @@ fn render_output(
   redirect : String?,
 ) -> Result[String, String] {
   let command = @lib.Command::new(values[0]).args(values[1:].to_owned())
+  if target.family == @lib.Shell::Cmd {
+    // cmd.exe command lines passed directly via CreateProcess treat U+001A
+    // literally, but the CLI's output is a command fragment that may be pasted
+    // into a .bat/.cmd file, where U+001A is a line/command separator.
+    for value in values {
+      for c in value {
+        if c.to_int() == 0x1A {
+          return Err(
+            "U+001A is not representable in a batch file; use direct CreateProcess APIs for a literal Ctrl-Z",
+          )
+        }
+      }
+    }
+    match redirect {
+      Some(path) =>
+        for c in path {
+          if c.to_int() == 0x1A {
+            return Err(
+              "U+001A is not representable in a batch file; use direct CreateProcess APIs for a literal Ctrl-Z",
+            )
+          }
+        }
+      None => ()
+    }
+  }
   let mode = if batch {
     @lib.RenderMode::Batch
   } else if native {
@@ -224,7 +294,10 @@ fn dispatch_result(
       if positional.length() == 0 {
         return failure_result("quote needs at least one value", 1)
       }
-      success_result(quote_output(positional, target, flags.all, flags.json))
+      match quote_output(positional, target, flags.all, flags.json) {
+        Ok(output) => success_result(output)
+        Err(message) => failure_result(message, 1)
+      }
     }
     "join" => {
       if positional.length() == 0 {

@@ -29,7 +29,7 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from verify_against_shell import CORPUS, quote_with_cli  # noqa: E402
+from verify_against_shell import CORPUS, quote_cmd_lexical  # noqa: E402
 
 DUMP = """\
 import json, sys
@@ -100,8 +100,8 @@ def main() -> int:
         except (AttributeError, ValueError):
             pass
 
-    quoted = quote_with_cli("cmd", CORPUS)
-    sentinel_quoted = quote_with_cli("cmd", SENTINELS)
+    quoted = quote_cmd_lexical(CORPUS)
+    sentinel_quoted = quote_cmd_lexical(SENTINELS)
     dump_script = write_dump_script()
     redirect_dir = tempfile.mkdtemp(prefix="shellwords-cmd-redirect-")
     failures = 0

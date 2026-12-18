@@ -80,13 +80,32 @@ def candidate_shells() -> list[str]:
 
 
 def shell_version(shell: str) -> str:
-    """Best-effort first line of `<shell> --version` for the report."""
+    """Best-effort first line of ``<shell> --version`` for the report.
+
+    ``dash`` rejects ``--version`` and prints a usage error to stderr, so for
+    shells whose name is ``dash`` fall back to an explicit version command and
+    report "version unknown" instead of the error text.
+    """
+    base = os.path.splitext(os.path.basename(shell))[0].lower()
+    if base == "dash":
+        try:
+            completed = subprocess.run(
+                [shell, "-c", "printf '%s' \"${DASH_VERSION:-unknown}\""],
+                capture_output=True,
+                timeout=20,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return "dash (version unknown)"
+        text = completed.stdout.decode("utf-8", "replace").strip()
+        return "dash " + text if text and text != "unknown" else "dash (version unknown)"
     try:
         completed = subprocess.run(
             [shell, "--version"], capture_output=True, timeout=20
         )
     except (OSError, subprocess.TimeoutExpired):
         return "unknown"
+    if completed.returncode != 0:
+        return f"{base} (version unknown)"
     text = (completed.stdout or completed.stderr).decode("utf-8", "replace")
     return text.strip().splitlines()[0] if text.strip() else "unknown"
 

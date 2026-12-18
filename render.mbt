@@ -52,7 +52,8 @@ pub(all) enum RenderError {
   /// a command separator even inside double quotes.
   CmdLineBreak
   /// The input belongs to a documented PowerShell native-argument platform
-  /// boundary (`%VAR%`, CR/LF, U+2018..U+201E or a literal `--%`).
+  /// boundary (`%VAR%`, CR/LF and other PowerShell line terminators, VT/FF,
+  /// U+2018..U+201E or a literal `--%`).
   PowerShellNativeUnsupported
   /// The requested [`RenderMode`] does not apply to the selected shell family.
   UnsupportedMode(RenderMode, Shell)
@@ -142,6 +143,55 @@ fn is_powershell_native_unsupported_arg(value : String) -> Bool {
     }
   }
   false
+}
+
+///|
+/// Whether `value` contains a line break that cannot be represented in the
+/// PowerShell 5.1/Legacy stop-parsing branch. CR/LF, LF, VT, FF, NEL, LS and PS
+/// are all line terminators to the legacy native command-line path.
+fn contains_powershell_native_line_break(value : String) -> Bool {
+  for c in value {
+    let code = c.to_int()
+    if c == '\n' ||
+      c == '\r' ||
+      c == '\u{0B}' ||
+      c == '\u{0C}' ||
+      code == 0x85 ||
+      code == 0x2028 ||
+      code == 0x2029 {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Check whether a program or argument can cross the PowerShell native
+/// portability boundary. `%` expands in the stop-parsing branch; a literal
+/// `--%` is consumed by the native command processor; CR/LF, VT/FF and the
+/// Unicode line separators NEL/LS/PS are not representable in the legacy
+/// branch; smart quotes are delimiters to PowerShell's parser. The checked API
+/// rejects those inputs instead of emitting a command with different argv
+/// semantics.
+fn is_powershell_native_unsupported(value : String) -> Bool {
+  is_powershell_native_unsupported_arg(value) ||
+  contains_powershell_native_line_break(value)
+}
+
+///|
+fn check_powershell_native(
+  program : String,
+  args : Array[String],
+) -> Result[Unit, RenderError] {
+  if is_powershell_native_unsupported(program) {
+    return Err(PowerShellNativeUnsupported)
+  }
+  for arg in args {
+    if is_powershell_native_unsupported(arg) {
+      return Err(PowerShellNativeUnsupported)
+    }
+  }
+  Ok(())
 }
 
 ///|
@@ -424,11 +474,13 @@ fn quote_powershell_legacy_pipe_arg(value : String) -> String {
 /// Platform limitations that no single command line can remove: `%VAR%`
 /// expands in the legacy stop-parsing branch; a literal argument equal to
 /// `--%` is consumed by PowerShell's native command processor in PowerShell 7;
-/// newline/CR arguments hit the legacy line parser; and U+2018..U+201E are
-/// quote delimiters to PowerShell, so arguments containing them fall back to
+/// CR/LF, VT/FF and the NEL/LS/PS line separators hit the legacy line parser
+/// (the unchecked renderer falls back to language-level single-quoted literals
+/// for them, and the checked API rejects them); and U+2018..U+201E are quote
+/// delimiters to PowerShell, so arguments containing them fall back to
 /// language-level single-quoted literals (exact on PS7, safe but subject to
-/// legacy marshaling limits on PS5.1). For exact raw Windows command
-/// lines use `render_create_process` with a raw process API such as
+/// legacy marshaling limits on PS5.1). For exact raw Windows command lines use
+/// `render_create_process` with a raw process API such as
 /// `Start-Process -ArgumentList` or `ProcessStartInfo.Arguments`.
 fn render_powershell_native_command(
   program : String,
@@ -438,7 +490,16 @@ fn render_powershell_native_command(
   if args.length() == 0 {
     return "& \{program_literal}"
   }
+  if contains_powershell_smart_quote(program) ||
+    contains_powershell_native_line_break(program) {
+    // The program name is data too: a smart quote or a legacy line separator
+    // in the program would be embedded in the stop-parsing
+    // `Invoke-Expression '<raw_cmd>'` branch. Use the safe language-level
+    // single-quoted invocation instead; the checked API rejects these inputs.
+    return render_command_parts(PowerShell, program, args)
+  }
   let mut has_legacy_pipe = false
+  let mut has_missing_legacy = false
   for arg in args {
     if contains_powershell_smart_quote(arg) {
       // PowerShell treats U+2018..U+201E as single/double quote delimiters
@@ -447,6 +508,14 @@ fn render_powershell_native_command(
     }
     if contains_pipe(arg) {
       has_legacy_pipe = true
+    }
+    if contains_powershell_native_line_break(arg) {
+      // The legacy branch is a PowerShell command line; line terminators and
+      // form-feed/vertical-tab are token separators even inside double quotes.
+      // Falling back to the checked language renderer keeps the command safe
+      // but does not claim PS5.1 exact argv; try_render_mode reports
+      // PowerShellNativeUnsupported for these inputs.
+      has_missing_legacy = true
     }
   }
   let ps7_args : Array[String] = []
@@ -465,6 +534,12 @@ fn render_powershell_native_command(
   let raw_joined = raw_args.join(" ")
   let ps7_cmd = "& " + program_literal + " " + ps7_joined
   let raw_cmd = "& " + program_literal + " --% " + raw_joined
+  if has_missing_legacy {
+    // The legacy stop-parsing branch cannot carry these characters verbatim;
+    // keep the language-level single-quoted invocation (safe on every
+    // version) instead of embedding a line break in Invoke-Expression.
+    return "& " + program_literal + " " + ps7_joined
+  }
   let buf = StringBuilder()
   buf.write_string(
     "& { if ((($PSVersionTable.PSVersion.Major -gt 7) -or ($PSVersionTable.PSVersion.Major -eq 7 -and $PSVersionTable.PSVersion.Minor -ge 3)) -and $PSNativeCommandArgumentPassing -ne 'Legacy') { ",
@@ -667,13 +742,9 @@ pub fn Command::try_render_mode(
       if !shell.supports_native() {
         return Err(UnsupportedMode(mode, shell))
       }
-      if self.program == "--%" {
-        return Err(PowerShellNativeUnsupported)
-      }
-      for arg in self.args {
-        if is_powershell_native_unsupported_arg(arg) {
-          return Err(PowerShellNativeUnsupported)
-        }
+      match check_powershell_native(self.program, self.args) {
+        Err(error) => return Err(error)
+        Ok(_) => ()
       }
     }
     Batch => {

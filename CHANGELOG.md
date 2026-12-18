@@ -4,6 +4,68 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.2] - 2026-12-18
+
+### Security
+
+- Fixed PowerShell 5.1 / 7 `Legacy` native rendering for line separators:
+  CR/LF, VT (U+000B), FF (U+000C), NEL (U+0085), LS (U+2028) and PS (U+2029)
+  used to be embedded in the stop-parsing `Invoke-Expression` branch, where
+  PowerShell parses them as command/token breaks and can execute injected
+  commands (`x\nSet-Content ...` wrote files on both PS 5.1 and pwsh `Legacy`).
+  Unchecked `render_powershell_native` now falls back to the safe
+  language-level single-quoted invocation for line-separator or smart-quote
+  values in either the program or argument position; the checked API
+  (`try_render_mode`/`try_render`/CLI `render --native`) reports
+  `RenderError::PowerShellNativeUnsupported` for them.
+- CLI `quote` now rejects NUL for every target and cmd's CR/LF or U+001A
+  (including the cmd column of `quote --all` and `--json` output) with exit
+  code 1, instead of emitting a quoted value containing raw newlines that split
+  into a second command when pasted into a `.cmd` file or broke the
+  one-line-per-value format. `render --shell cmd` / `quote --shell cmd` also
+  reject U+001A for the same reason (the output is a command fragment that may
+  be written into a `.bat`/`.cmd` file; direct CreateProcess cmd lines carry
+  U+001A literally, so the library `Command::render(Cmd)` remains usable for
+  that narrower case).
+- CLI `--shell auto` no longer guesses a wrong quoting dialect when nested
+  shells leave contradictory environment signals: `cmd.exe` launched from
+  PowerShell/PowerShell 5.1 inherits `PSModulePath` while exporting `PROMPT`,
+  `cmd.exe` launched from Git Bash keeps `MSYSTEM`/`SHELL` plus `PROMPT`,
+  Git Bash launched from pwsh keeps `PSModulePath`, and POSIX shells launched
+  from pwsh keep `SHELL` plus `PSModulePath`. Any such conflict now fails
+  closed with `cannot detect the current shell ...`; unambiguous environments
+  still detect to the same profiles (cmd via `PROMPT` with no PowerShell
+  module path, PowerShell 5.1 via a WindowsPowerShell-only module path without
+  `PROMPT`, pwsh 7 via its module path with no conflicting `SHELL`/`MSYSTEM`).
+  `--shell auto` is best-effort; use an explicit `--shell` or
+  `SHELLWORDS_SHELL` in nested shells.
+
+### Fixed
+
+- `ShellProfile::parse` now follows the same path/`.exe` rule as `Shell::parse`:
+  bare aliases such as `git_bash`/`ps5`/`winps`/`cmdline` still resolve, but
+  path-style or `.exe` forms of those ambiguous names (for example
+  `/usr/bin/ps5`, `/usr/bin/git_bash`, `ps5.exe`) are rejected instead of
+  being accepted by the CLI through `ShellProfile::parse`. Both parsers share
+  the same alias table source, so they cannot disagree on a selector.
+- README/CHANGELOG test counts now match the toolchain output: the module has
+  **85 tests** (69 library + 16 CLI; the root `moon test` count of 85 already
+  includes the CLI package), not 101; the old count double-counted the CLI
+  package.
+- README Windows native note now states the actual prerequisite (MoonBit's
+  Windows native runtime requires MSVC; a GCC-only MSYS2 toolchain cannot
+  build it even from an ASCII path) instead of attributing all failures to a
+  non-ASCII repository path.
+- `.gitignore` now excludes the local `_audit_tmp/` scratch directory so local
+  audits cannot end up in `moon package` archives.
+
+### Changed
+
+- CLI `quote` now goes through the same checked boundary as `join`/`render`;
+  its help text documents the stricter behavior.
+- `Shell::parse`/`ShellProfile::parse` documentation clarifies which aliases
+  are bare-only and which are accepted in path/`.exe` form.
+
 ## [0.3.1] - 2026-12-17
 
 ### Fixed

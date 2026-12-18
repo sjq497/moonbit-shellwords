@@ -504,4 +504,72 @@ test "command: PowerShell native renderer covers PS5 and PS7 branches" {
   // which is also compatible with CommandLineToArgvW targets.
   let quoted = @shellwords.Command::new("python").arg("a\"b")
   assert_eq(quoted.render_powershell_native().contains("a\\\"b"), true)
+  // Line separators cannot be embedded in the PS5.1/Legacy stop-parsing
+  // branch without starting a new command there; the unchecked renderer falls
+  // back to the safe language-level single-quoted invocation, while the
+  // checked API fails closed.
+  let newline_cmd = @shellwords.Command::new("python").arg("a\nb")
+  assert_eq(
+    newline_cmd.render_powershell_native(),
+    newline_cmd.render(@shellwords.Shell::PowerShell),
+  )
+  assert_eq(
+    newline_cmd.render_powershell_native().contains("Invoke-Expression"),
+    false,
+  )
+  assert_eq(
+    newline_cmd.try_render_mode(
+      @shellwords.Shell::PowerShell,
+      @shellwords.RenderMode::Native,
+    ),
+    Err(@shellwords.PowerShellNativeUnsupported),
+  )
+  for raw in ["a\u{0B}b", "a\u{0C}b", "a\u{2028}b", "a\u{2029}b", "a\u{0085}b"] {
+    let cmd = @shellwords.Command::new("python").arg(raw)
+    assert_eq(
+      cmd.render_powershell_native(),
+      cmd.render(@shellwords.Shell::PowerShell),
+    )
+    assert_eq(
+      cmd.try_render_mode(
+        @shellwords.Shell::PowerShell,
+        @shellwords.RenderMode::Native,
+      ),
+      Err(@shellwords.PowerShellNativeUnsupported),
+    )
+  }
+  assert_eq(
+    @shellwords.Command::new("python\nx")
+    .arg("ok")
+    .try_render_mode(
+      @shellwords.Shell::PowerShell,
+      @shellwords.RenderMode::Native,
+    ),
+    Err(@shellwords.PowerShellNativeUnsupported),
+  )
+  // Program-position smart quotes/line separators must also take the safe
+  // language-level fallback in the unchecked native renderer.
+  let prog_newline = @shellwords.Command::new("py\nthon").arg("ok")
+  assert_eq(
+    prog_newline.render_powershell_native(),
+    prog_newline.render(@shellwords.Shell::PowerShell),
+  )
+  assert_eq(
+    prog_newline.render_powershell_native().contains("Invoke-Expression"),
+    false,
+  )
+  let prog_smart = @shellwords.Command::new("py\u{2019}thon").arg("ok")
+  assert_eq(
+    prog_smart.render_powershell_native(),
+    prog_smart.render(@shellwords.Shell::PowerShell),
+  )
+  assert_eq(
+    prog_smart.render_powershell_native().contains("Invoke-Expression"),
+    false,
+  )
+  // A program with no arguments is emitted directly as a safe single literal.
+  assert_eq(
+    @shellwords.Command::new("py\nthon").render_powershell_native(),
+    "& 'py\nthon'",
+  )
 }

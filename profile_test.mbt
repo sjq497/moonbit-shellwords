@@ -73,11 +73,82 @@ test "profile: shell parser accepts paths and concrete aliases" {
   // Ambiguous bare aliases are not applied to paths or `.exe` names.
   assert_eq(@shellwords.Shell::parse("/usr/bin/ps"), None)
   assert_eq(@shellwords.Shell::parse("/usr/bin/win"), None)
+  assert_eq(@shellwords.Shell::parse("/usr/bin/ps5"), None)
+  assert_eq(@shellwords.Shell::parse("/usr/bin/ps7"), None)
+  assert_eq(@shellwords.Shell::parse("/usr/bin/winps"), None)
+  assert_eq(@shellwords.Shell::parse("/usr/bin/git_bash"), None)
   assert_eq(@shellwords.Shell::parse("ps.exe"), None)
   assert_eq(@shellwords.Shell::parse("ps1.exe"), None)
+  assert_eq(@shellwords.Shell::parse("ps5.exe"), None)
   assert_eq(@shellwords.Shell::parse("win.exe"), None)
+  assert_eq(@shellwords.Shell::parse("winps.exe"), None)
+  assert_eq(@shellwords.Shell::parse("cmdline.exe"), None)
   assert_eq(@shellwords.Shell::parse("shell.exe"), None)
   assert_eq(@shellwords.Shell::parse("ps7.exe"), None)
+  // ShellProfile::parse follows the same path/exe rule, so the two parsers
+  // cannot disagree on a selector accepted by the CLI.
+  assert_eq(@shellwords.ShellProfile::parse("/usr/bin/ps5"), None)
+  assert_eq(@shellwords.ShellProfile::parse("ps5.exe"), None)
+  assert_eq(@shellwords.ShellProfile::parse("/usr/bin/git_bash"), None)
+  assert_eq(
+    @shellwords.ShellProfile::parse("git_bash"),
+    Some(@shellwords.ShellProfile::GitBash),
+  )
+  assert_eq(
+    @shellwords.ShellProfile::parse(
+      "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+    ),
+    Some(@shellwords.ShellProfile::PowerShell5),
+  )
+  assert_eq(@shellwords.Shell::parse("posix"), Some(@shellwords.Shell::Posix))
+  assert_eq(
+    @shellwords.Shell::parse("/bin/posix"),
+    Some(@shellwords.Shell::Posix),
+  )
+  assert_eq(@shellwords.Shell::parse("windows"), Some(@shellwords.Shell::Cmd))
+  assert_eq(@shellwords.Shell::parse("ps"), Some(@shellwords.Shell::PowerShell))
+  // Path-style profile parsing accepts every unambiguous POSIX executable
+  // name, including sh/dash/ksh/ksh93.
+  assert_eq(
+    @shellwords.ShellProfile::parse("/bin/sh"),
+    Some(@shellwords.ShellProfile::Sh),
+  )
+  assert_eq(
+    @shellwords.ShellProfile::parse("/usr/bin/dash"),
+    Some(@shellwords.ShellProfile::Dash),
+  )
+  assert_eq(
+    @shellwords.ShellProfile::parse("/usr/bin/ksh"),
+    Some(@shellwords.ShellProfile::Ksh),
+  )
+  assert_eq(
+    @shellwords.ShellProfile::parse("/usr/bin/ksh93"),
+    Some(@shellwords.ShellProfile::Ksh),
+  )
+  assert_eq(
+    @shellwords.ShellProfile::parse("C:\\Program Files\\Git\\bin\\bash.exe"),
+    Some(@shellwords.ShellProfile::Bash),
+  )
+  assert_eq(
+    @shellwords.ShellProfile::parse("C:\\Windows\\System32\\cmd.exe"),
+    Some(@shellwords.ShellProfile::Cmd),
+  )
+  assert_eq(
+    @shellwords.ShellProfile::parse("/usr/bin/pwsh"),
+    Some(@shellwords.ShellProfile::Pwsh7),
+  )
+  assert_eq(
+    @shellwords.ShellProfile::parse("/usr/bin/msys2"),
+    Some(@shellwords.ShellProfile::Msys2),
+  )
+  assert_eq(
+    @shellwords.ShellProfile::parse("/usr/bin/mksh"),
+    Some(@shellwords.ShellProfile::Mksh),
+  )
+  assert_eq(
+    @shellwords.ShellProfile::parse("/usr/bin/git-bash"),
+    Some(@shellwords.ShellProfile::GitBash),
+  )
   assert_eq(
     @shellwords.Shell::parse("pwsh7.exe"),
     Some(@shellwords.Shell::PowerShell),

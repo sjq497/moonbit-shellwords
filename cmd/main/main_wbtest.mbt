@@ -500,6 +500,65 @@ test "cli: JSON output paths" {
   )
   assert_eq(join_posix_newline.exit_code, 0)
   assert_eq(join_posix_newline.stdout, "echo 'a\nb'")
+
+  // `quote` is held to the same safety boundary as join/render: cmd CR/LF and
+  // NUL would break the generated line when pasted into a .cmd file or argv.
+  let quote_cmd_newline = run_text(
+    ["quote", "--shell", "cmd", "x\necho PWNED"],
+    env,
+  )
+  assert_eq(quote_cmd_newline.exit_code, 1)
+  assert_true(
+    quote_cmd_newline.stderr.has_prefix(
+      "shellwords: CR/LF is not representable in a cmd.exe command line",
+    ),
+  )
+  let quote_cmd_cr = run_text(["quote", "--shell", "cmd", "x\recho"], env)
+  assert_eq(quote_cmd_cr.exit_code, 1)
+  let quote_all_newline = run_text(["quote", "--all", "x\necho PWNED"], env)
+  assert_eq(quote_all_newline.exit_code, 1)
+  let quote_nul = run_text(["quote", "--shell", "posix", "a\u{0}b"], env)
+  assert_eq(quote_nul.exit_code, 1)
+  assert_true(
+    quote_nul.stderr.has_prefix("shellwords: NUL is not representable"),
+  )
+  let quote_posix_newline = run_text(["quote", "--shell", "posix", "a\nb"], env)
+  assert_eq(quote_posix_newline.exit_code, 0)
+  assert_eq(quote_posix_newline.stdout, "'a\nb'")
+  let quote_all_cmd_json_newline = run_text(
+    ["quote", "--all", "--json", "x\necho PWNED"],
+    env,
+  )
+  assert_eq(quote_all_cmd_json_newline.exit_code, 1)
+  // Ctrl-Z is a batch line/command separator even inside cmd double quotes;
+  // the CLI quote output may be written into a .cmd file, so it fails closed.
+  let quote_cmd_ctrlz = run_text(
+    ["quote", "--shell", "cmd", "x\u{1a}echo PWNED"],
+    env,
+  )
+  assert_eq(quote_cmd_ctrlz.exit_code, 1)
+  assert_true(quote_cmd_ctrlz.stderr.has_prefix("shellwords: U+001A"))
+  let quote_all_ctrlz = run_text(["quote", "--all", "x\u{1a}echo PWNED"], env)
+  assert_eq(quote_all_ctrlz.exit_code, 1)
+  let quote_posix_ctrlz = run_text(
+    ["quote", "--shell", "posix", "x\u{1a}echo"],
+    env,
+  )
+  assert_eq(quote_posix_ctrlz.exit_code, 0)
+  let render_cmd_ctrlz = run_text(
+    ["render", "--shell", "cmd", "--", "echo", "x\u{1a}echo PWNED"],
+    env,
+  )
+  // Direct cmd.exe command lines carry U+001A literally, but the CLI prints
+  // a command fragment that may be written to a .cmd file, where U+001A is a
+  // line/command separator; the CLI therefore rejects it for any cmd render.
+  assert_eq(render_cmd_ctrlz.exit_code, 1)
+  assert_true(render_cmd_ctrlz.stderr.has_prefix("shellwords: U+001A"))
+  let render_batch_ctrlz = run_text(
+    ["render", "--shell", "cmd", "--batch", "--", "echo", "x\u{1a}echo PWNED"],
+    env,
+  )
+  assert_eq(render_batch_ctrlz.exit_code, 1)
 }
 
 ///|
@@ -603,6 +662,26 @@ test "cli: render uses strict modes and cmd program position is injection-safe" 
     ).exit_code,
     1,
   )
+  let ps_native_newline = run_text(
+    ["render", "--shell", "powershell", "--native", "--", "python", "a\nb"],
+    env,
+  )
+  assert_eq(ps_native_newline.exit_code, 1)
+  assert_true(
+    ps_native_newline.stderr.has_prefix(
+      "shellwords: input is outside the PowerShell native portability boundary",
+    ),
+  )
+  let ps_native_vt = run_text(
+    ["render", "--shell", "powershell", "--native", "--", "python", "a\u{0B}b"],
+    env,
+  )
+  assert_eq(ps_native_vt.exit_code, 1)
+  let ps_native_program_newline = run_text(
+    ["render", "--shell", "powershell", "--native", "--", "a\nb"],
+    env,
+  )
+  assert_eq(ps_native_program_newline.exit_code, 1)
   let newline = run_text(
     ["render", "--shell", "cmd", "--", "echo", "a\n echo PWNED"],
     env,
@@ -621,7 +700,8 @@ test "cli: environment auto detection covers supported terminals" {
     detect_profile_from_env(test_env([("SHELL", "/usr/bin/zsh")])),
     Some(@lib.ShellProfile::Zsh),
   )
-  // PowerShell launched from bash/zsh keeps SHELL but sets PSModulePath.
+  // PowerShell launched from bash/zsh on POSIX keeps SHELL but adds its own
+  // PSModulePath; both are plausible parents, so auto detection fails closed.
   assert_eq(
     detect_profile_from_env(
       test_env([
@@ -629,7 +709,7 @@ test "cli: environment auto detection covers supported terminals" {
         ("PSModulePath", "/opt/microsoft/powershell/7/Modules"),
       ]),
     ),
-    Some(@lib.ShellProfile::Pwsh7),
+    None,
   )
   assert_eq(
     detect_profile_from_env(
@@ -646,12 +726,26 @@ test "cli: environment auto detection covers supported terminals" {
     ),
     Some(@lib.ShellProfile::Msys2),
   )
+  // cmd.exe with PROMPT and a WindowsPowerShell-only module path is
+  // ambiguous: a cmd launched from PowerShell 5.1 and a PowerShell 5.1
+  // launched from cmd produce the same signals, so auto fails closed.
   assert_eq(
     detect_profile_from_env(
       test_env([
         ("OS", "Windows_NT"),
         ("PROMPT", "$P$G"),
         ("PSModulePath", "C:\\Program Files\\WindowsPowerShell\\Modules"),
+        ("COMSPEC", "C:\\Windows\\System32\\cmd.exe"),
+      ]),
+    ),
+    None,
+  )
+  // cmd.exe with PROMPT and no PowerShell module path is unambiguous cmd.
+  assert_eq(
+    detect_profile_from_env(
+      test_env([
+        ("OS", "Windows_NT"),
+        ("PROMPT", "$P$G"),
         ("COMSPEC", "C:\\Windows\\System32\\cmd.exe"),
       ]),
     ),
@@ -676,6 +770,74 @@ test "cli: environment auto detection covers supported terminals" {
     Some(@lib.ShellProfile::Pwsh7),
   )
   assert_eq(detect_profile_from_env(test_env([])), None)
+  // Nested-shell conflicts fail closed instead of guessing a quoting dialect.
+  // cmd.exe launched from pwsh inherits a PowerShell 7 module path while still
+  // exporting PROMPT; pwsh launched from cmd sees the same environment.
+  assert_eq(
+    detect_profile_from_env(
+      test_env([
+        ("OS", "Windows_NT"),
+        ("PROMPT", "$P$G"),
+        ("PSModulePath", "C:\\Program Files\\PowerShell\\Modules"),
+      ]),
+    ),
+    None,
+  )
+  // Git Bash launched from PowerShell inherits PSModulePath; refuse to guess.
+  assert_eq(
+    detect_profile_from_env(
+      test_env([
+        ("MSYSTEM", "MINGW64"),
+        ("SHELL", "/usr/bin/bash"),
+        ("PSModulePath", "C:\\Program Files\\PowerShell\\Modules"),
+      ]),
+    ),
+    None,
+  )
+  // A POSIX SHELL plus cmd's PROMPT is a mixed environment and must fail closed.
+  assert_eq(
+    detect_profile_from_env(
+      test_env([("SHELL", "/usr/bin/bash"), ("PROMPT", "$P$G")]),
+    ),
+    None,
+  )
+  // POSIX shell with a clean environment is unambiguously a POSIX profile.
+  assert_eq(
+    detect_profile_from_env(test_env([("OS", "Linux"), ("SHELL", "/bin/bash")])),
+    Some(@lib.ShellProfile::Bash),
+  )
+  // Linux bash launched from pwsh inherits PSModulePath; ambiguous, fail closed.
+  assert_eq(
+    detect_profile_from_env(
+      test_env([
+        ("OS", "Linux"),
+        ("SHELL", "/bin/bash"),
+        ("PSModulePath", "/opt/microsoft/powershell/7/Modules"),
+      ]),
+    ),
+    None,
+  )
+  // On Linux/macOS a pwsh-only module path with no SHELL still identifies pwsh.
+  assert_eq(
+    detect_profile_from_env(
+      test_env([
+        ("OS", "Linux"),
+        ("PSModulePath", "/opt/microsoft/powershell/7/Modules"),
+      ]),
+    ),
+    Some(@lib.ShellProfile::Pwsh7),
+  )
+  // If SHELL itself names pwsh, SHELL and the PowerShell module path agree.
+  assert_eq(
+    detect_profile_from_env(
+      test_env([
+        ("OS", "Linux"),
+        ("SHELL", "/usr/bin/pwsh"),
+        ("PSModulePath", "/opt/microsoft/powershell/7/Modules"),
+      ]),
+    ),
+    Some(@lib.ShellProfile::Pwsh7),
+  )
   let auto = run_text(
     ["quote", "--shell", "auto", "a b"],
     test_env([("SHELL", "/bin/zsh")]),

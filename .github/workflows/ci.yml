@@ -139,7 +139,7 @@ jobs:
         run: python3 scripts/verify_posix_shells.py --require bash,dash,zsh,ksh,mksh
 
       - name: verify command rendering and native argv across shells
-        run: python3 scripts/verify_render_argv.py --require-posix --require-pwsh
+        run: python3 scripts/verify_render_argv.py --require-posix --require-pwsh --allow-skip
 
       - name: generated table must still build
         run: moon test --target wasm
@@ -159,7 +159,7 @@ jobs:
         run: python3 scripts/verify_posix_shells.py --require bash,zsh,sh
 
       - name: verify command rendering with macOS shells
-        run: python3 scripts/verify_render_argv.py --require-posix
+        run: python3 scripts/verify_render_argv.py --require-posix --allow-skip
 
   cmd-verification:
     name: verify cmd.exe and PowerShell 5.1/7+ quoting
@@ -184,7 +184,7 @@ jobs:
         run: python scripts/verify_posix_shells.py --require bash,dash,sh
 
       - name: verify command rendering, native argv and injection regressions
-        run: python scripts/verify_render_argv.py --require-posix --require-pwsh --require-powershell5
+        run: python scripts/verify_render_argv.py --require-posix --require-pwsh --require-powershell5 --require-cmd
 
   package:
     name: package archive smoke test
@@ -207,8 +207,15 @@ jobs:
           test -f "$archive"
           unzip -l "$archive"
           entries=$(unzip -Z1 "$archive")
-          if printf '%s\n' "$entries" | grep -E '(^|/)(_build|\.git|__pycache__)(/|$)|\.pyc$'; then
+          if printf '%s\n' "$entries" | grep -E '(^|/)(_build|\.git|__pycache__|_audit_tmp)(/|$)|\.pyc$'; then
             echo "archive contains build or VCS artifacts" >&2
+            exit 1
+          fi
+          # The archive must be a subset of tracked files: an untracked scratch
+          # file or local audit directory must never leak into a published
+          # package. (moon package intentionally omits .github/.gitignore/etc.)
+          if printf '%s\n' "$entries" | grep -Fxv -f <(git ls-files); then
+            echo "archive contains untracked files" >&2
             exit 1
           fi
           package_dir=$(mktemp -d)

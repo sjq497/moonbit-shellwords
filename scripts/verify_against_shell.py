@@ -179,6 +179,74 @@ def quote_with_cli(shell: str, values: list[str]) -> list[str]:
     return json.loads(payload)
 
 
+def quote_cmd_lexical(values: list[str]) -> list[str]:
+    """Return the lexical ``quote_cmd`` output for every value.
+
+    ``quote --shell cmd`` is a checked CLI command: it rejects CR/LF and NUL
+    (which cannot appear in one-line-per-value output or a live cmd command
+    line). The generated table documents the lexical library contract, so for
+    every value without CR/LF/NUL use the checked ``render --shell cmd`` path
+    with a placeholder program argument and strip the program prefix; values
+    containing cmd line breaks use the documented lexical rule (double-quoted
+    with MSVCRT backslash/quote escaping) and are covered by the library tests.
+    """
+    quoted: list[str] = []
+    for value in values:
+        if "\n" in value or "\r" in value or "\x00" in value:
+            quoted.append(quote_cmd_lexical_slow(value))
+            continue
+        line = run_cli(
+            "render", "--shell", "cmd", "--", "__shellwords_probe__", value
+        ).strip()
+        prefix = "__shellwords_probe__ "
+        if not line.startswith(prefix):
+            raise SystemExit(f"unexpected render output for {value!r}: {line!r}")
+        quoted.append(line[len(prefix):])
+    return quoted
+
+
+def quote_cmd_lexical_slow(value: str) -> str:
+    """Full lexical ``quote_cmd`` port for values containing CR/LF or NUL.
+
+    Mirrors the library rules: CR/LF always force quoting; values without an
+    embedded double quote use the MSVCRT/``CommandLineToArgvW`` quoting layer,
+    while values with a double quote additionally get the ``cmd.exe`` caret
+    layer (structural quotes as ``^"``, cmd metacharacters caret-escaped, and
+    backslash runs doubled before quote characters).
+    """
+    if '"' in value:
+        out = ['^"']
+        backslashes = 0
+        for ch in value:
+            if ch == "\\":
+                backslashes += 1
+                out.append(ch)
+            elif ch == '"':
+                out.append("\\" * backslashes)
+                backslashes = 0
+                out.append('\\^"')
+            else:
+                backslashes = 0
+                if ch in " \t&|<>^();,=":
+                    out.append("^")
+                out.append(ch)
+        out.append("\\" * backslashes)
+        out.append('^"')
+        return "".join(out)
+    out = ['"']
+    backslashes = 0
+    for ch in value:
+        if ch == "\\":
+            backslashes += 1
+            out.append(ch)
+        else:
+            backslashes = 0
+            out.append(ch)
+    out.append("\\" * backslashes)
+    out.append('"')
+    return "".join(out)
+
+
 def _write_script(suffix: str, body: str, encoding: str = "utf-8") -> str:
     handle = tempfile.NamedTemporaryFile(
         "w", suffix=suffix, delete=False, encoding=encoding, newline="\n"
@@ -328,7 +396,13 @@ def main(argv: list[str] | None = None) -> int:
             pass
     posix_quoted = quote_with_cli("posix", CORPUS)
     powershell_quoted = quote_with_cli("powershell", CORPUS)
-    cmd_quoted = quote_with_cli("cmd", CORPUS)
+    # The checked CLI quote command rejects cmd CR/LF (and NUL) as a checked
+    # boundary, while the generated table records the library's lexical
+    # quote_cmd contract for every corpus entry. Quote the cmd column through
+    # the library-backed render path with each value as its own invocation so
+    # the table stays complete; the checked CLI rejection is covered by
+    # command/CLI tests and verify_render_argv.py.
+    cmd_quoted = quote_cmd_lexical(CORPUS)
 
     bash_version = tool_version([BASH, "--version"])
     pwsh_version = tool_version([PWSH, "-NoProfile", "-Command", "$PSVersionTable.PSVersion.ToString()"])
