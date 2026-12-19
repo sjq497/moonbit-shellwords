@@ -250,6 +250,15 @@ fn has_more_command_tokens(
       i = i + 1
     } else if c == '\r' && i + 1 < len && chars[i + 1] == '\n' {
       i = i + 2
+    } else if c == '\\' && i + 1 < len && chars[i + 1] == '\n' {
+      // A line continuation on an otherwise blank continuation line does not
+      // start a second command.
+      i = i + 2
+    } else if c == '\\' &&
+      i + 2 < len &&
+      chars[i + 1] == '\r' &&
+      chars[i + 2] == '\n' {
+      i = i + 3
     } else if allow_comments && c == '#' {
       // A comment starts at the beginning of a token after the line break.
       while i < len && chars[i] != '\n' {

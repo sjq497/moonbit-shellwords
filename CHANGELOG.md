@@ -41,7 +41,8 @@ All notable changes to this project are documented here. The format follows
   second command with `UnsupportedOperator` at the line break, instead of
   silently merging both command lines into one argv (`echo a\necho b` used to
   return `["echo", "a", "echo", "b"]`). Leading/trailing blank lines,
-  comment-only lines and quoted/continued line breaks remain valid.
+  comment-only lines, pure line-continuation tail lines and quoted/continued
+  line breaks remain valid.
 - `quote_posix` and `quote_posix_mixed` now quote the whole value when a `=`
   is immediately followed by `=` or by a preceding `:` (`a==ls`, `a:==ls`,
   `--x==ls`, `a=b:c:=ls`). This prevents zsh `MAGIC_EQUAL_SUBST` from rewriting

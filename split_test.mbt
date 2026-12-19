@@ -34,6 +34,13 @@ test "split: unquoted line breaks cannot merge two commands" {
     @shellwords.split_with("# lead\n# more\necho a\n\n   \n", comments=true).unwrap(),
     ["echo", "a"],
   )
+  // Pure line-continuation lines after the command do not start a new command.
+  assert_eq(@shellwords.split("echo a\n\\\n").unwrap(), ["echo", "a"])
+  assert_eq(@shellwords.split("echo a\n\\\r\n \n").unwrap(), ["echo", "a"])
+  assert_eq(
+    @shellwords.split_with("echo a\n# note\n\\\n", comments=true).unwrap(),
+    ["echo", "a"],
+  )
   // Without comments, a `#` line after the command is another command token.
   assert_eq(
     @shellwords.split("echo a\n# note").unwrap_err().kind,
