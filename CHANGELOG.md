@@ -4,6 +4,88 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-19
+
+### Added
+
+- Profile-first API: `ShellProfile::quote`, `ShellProfile::join`,
+  `ShellProfile::join_args`, `ShellProfile::try_join` and
+  `Command::render_profile(profile)` delegate to the same quoting and rendering
+  pipeline as `Shell`. Callers can pass a concrete terminal profile directly for
+  PowerShell 5.1, pwsh 7, Git Bash, MSYS2, zsh/ksh/mksh or cmd without manually
+  unwrapping `family()`.
+- Expanded real-shell verification: the PowerShell language-level oracle now
+  covers newlines, `%` and a literal `--%`; the shell corpus grows from 72 to
+  84 values (zsh `MAGIC_EQUAL_SUBST` patterns and PowerShell `&&` payloads);
+  zsh is re-run with `setopt MAGIC_EQUAL_SUBST`; POSIX program-position tests
+  cover the full reserved-word set across bash/dash/zsh/ksh/mksh/sh/Git
+  Bash/MSYS2; cmd program-position tests cover `if`, `for`, `rem` and `@foo`.
+- Library test suite is 72 tests, CLI 17, 89 total; library package coverage
+  remains 100%.
+
+### Security
+
+- Fixed PowerShell native rendering on Windows PowerShell 5.1 and pwsh 7
+  `Legacy`: an argument containing an unquoted `&&` (for example
+  `x&&Set-Content`) was treated as a PowerShell pipeline chain in the
+  stop-parsing branch, truncating argv and allowing the remainder to run as a
+  command. Legacy encoding now quotes the whole argument vector with the
+  PowerShell-aware double-quote encoding whenever any argument contains `|`
+  or `&&`. Covered by real PS5.1 / pwsh `Legacy` / `Standard` roundtrips.
+- CLI `join --shell cmd`, `join --all` and `join --json` now reject U+001A
+  (Ctrl-Z) like `quote` and `render --shell cmd`. The output is a command
+  fragment that may be saved as `.bat`/`.cmd`, where U+001A starts another
+  line; previously `join` returned exit 0 and the value could inject a second
+  command when written to a batch file.
+- `split` / `split_with` now reject an unquoted LF or CRLF that separates a
+  second command with `UnsupportedOperator` at the line break, instead of
+  silently merging both command lines into one argv (`echo a\necho b` used to
+  return `["echo", "a", "echo", "b"]`). Leading/trailing blank lines,
+  comment-only lines and quoted/continued line breaks remain valid.
+- `quote_posix` and `quote_posix_mixed` now quote the whole value when a `=`
+  is immediately followed by `=` or by a preceding `:` (`a==ls`, `a:==ls`,
+  `--x==ls`, `a=b:c:=ls`). This prevents zsh `MAGIC_EQUAL_SUBST` from rewriting
+  the `=cmd` component into a command path, including when mixed quoting leaves
+  the component bare after a quoted segment. Verified against real zsh with the
+  option set.
+- Added `namespace` to the POSIX/ksh93 reserved-word set so it is quoted in
+  program position.
+
+### Fixed
+
+- `--shell auto` now fails closed whenever `MSYSTEM` is combined with any
+  non-empty `PSModulePath` (WindowsPowerShell, pwsh 7 or a custom module
+  directory). Previously a Windows PowerShell 5.1 launched from Git Bash kept
+  `MSYSTEM`/`SHELL` plus the machine-wide WindowsPowerShell `PSModulePath` and
+  was misdetected as Git Bash, producing POSIX quoting for a PowerShell
+  process; custom paths without the word `powershell` were also missed.
+- Documented that standard Windows machines set a machine-wide
+  WindowsPowerShell `PSModulePath`: clean `cmd.exe`/Git Bash sessions can then
+  have the same environment signals as a PowerShell child launched from them,
+  so `--shell auto` fails closed and those sessions require an explicit
+  `--shell cmd` / `--shell git-bash` / `--shell powershell5` or
+  `SHELLWORDS_SHELL`. The `--help` text and README previously overpromised
+  automatic detection for those environments.
+- CLI help target list and unknown-shell diagnostics are now generated from the
+  library profile registry instead of hand-maintained strings that could drift.
+- README's Linux/macOS render-verification command now includes `--allow-skip`
+  and accurately states that cmd checks fail by default on non-Windows hosts.
+- The CI format/interface step runs under bash with `set -euo pipefail` on all
+  runners, so a failed `moon fmt` or `moon info` cannot be masked by a clean
+  `git diff`.
+- Corrected a stale 0.3.0 changelog count (69 library tests, 85 total at that
+  time) and the README example test comment that implied it reads README.md.
+
+### Changed
+
+- Refactored CLI target resolution and environment-based auto detection into
+  `cmd/main/target.mbt`; `Target` retains the concrete `ShellProfile` (not just
+  family/name) for capability checks and diagnostics.
+- Unified the bare and path profile alias tables into one
+  `profile_alias(token, path_style)` registry so `Shell::parse` and
+  `ShellProfile::parse` cannot disagree. Ambiguous aliases such as `ps5.exe`,
+  `cmdline.exe` and `/usr/bin/git_bash` remain rejected in path/`.exe` form.
+
 ## [0.3.2] - 2026-12-18
 
 ### Security
@@ -149,8 +231,8 @@ All notable changes to this project are documented here. The format follows
   as `/usr/bin/pwsh` and `C:\...\powershell.exe` still resolve. Added
   `"Windows PowerShell 5.1"` profile/family aliases.
 - CI check jobs now run the 16 `cmd/main` in-process tests on all targets
-  (debug and release) in addition to the 85 library tests; README counts and
-  the `--help` usage line are synchronized.
+  (debug and release) in addition to the 69 library tests (85 module tests in
+  total); README counts and the `--help` usage line are synchronized.
 - README anchor/link fixes, refreshed API tables, 72-value verification corpus
   (all U+2018–U+201E smart quotes and `+`-prefixed numeric-looking values),
   and updated test/CI counts.

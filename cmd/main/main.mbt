@@ -173,9 +173,26 @@ fn quote_output(
 }
 
 ///|
+/// Why a value cannot be emitted in a CLI command fragment targeting cmd:
+/// U+001A is a line/command separator in `.bat`/`.cmd` files even though a
+/// direct cmd.exe command line can carry it literally.
+fn batch_control_reason(value : String) -> String? {
+  for c in value {
+    if c.to_int() == 0x1A {
+      return Some(
+        "U+001A is not representable in a batch file; use render --batch for .bat/.cmd output",
+      )
+    }
+  }
+  None
+}
+
+///|
 /// `join` renders argv (program first) for the selected family using the
 /// checked `Shell::try_join` path, so NUL and cmd CR/LF are rejected before an
-/// unsafe command line can be printed.
+/// unsafe command line can be printed. Because the CLI output may be saved as
+/// a `.bat`/`.cmd` fragment, cmd targets (and the cmd column of `--all`) also
+/// reject U+001A, matching `quote` and `render --shell cmd`.
 fn join_output(
   values : Array[String],
   target : Target?,
@@ -183,6 +200,12 @@ fn join_output(
   json : Bool,
 ) -> Result[String, String] {
   if show_all {
+    for value in values {
+      match batch_control_reason(value) {
+        Some(message) => return Err(message)
+        None => ()
+      }
+    }
     if json {
       let entries : Array[(String, String)] = []
       for current in @lib.all_shells() {
@@ -209,9 +232,17 @@ fn join_output(
       Some(value) => value
       None => return Ok("")
     }
+    if chosen.family == @lib.Shell::Cmd {
+      for value in values {
+        match batch_control_reason(value) {
+          Some(message) => return Err(message)
+          None => ()
+        }
+      }
+    }
     match chosen.family.try_join(values) {
       Ok(line) => if json { Ok(json_string(line)) } else { Ok(line) }
-      Err(error) => Err("\{error.describe()} (target: \{chosen.name})")
+      Err(error) => Err("\{error.describe()} (target: \{chosen.name()})")
     }
   }
 }
@@ -265,7 +296,7 @@ fn render_output(
   }
   match result {
     Ok(line) => Ok(line)
-    Err(error) => Err("\{error.describe()} (target: \{target.name})")
+    Err(error) => Err("\{error.describe()} (target: \{target.name()})")
   }
 }
 

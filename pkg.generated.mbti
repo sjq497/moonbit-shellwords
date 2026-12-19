@@ -49,6 +49,7 @@ pub fn Command::render_cmd_batch(Self, redirect? : String) -> String
 pub fn Command::render_create_process(Self) -> String
 pub fn Command::render_create_process_args(Self) -> String
 pub fn Command::render_powershell_native(Self, redirect? : String) -> String
+pub fn Command::render_profile(Self, ShellProfile) -> String
 pub fn Command::render_redirect(Self, Shell, String) -> String
 pub fn Command::try_render(Self, Shell, redirect? : String, native? : Bool, batch? : Bool) -> Result[String, RenderError]
 pub fn Command::try_render_mode(Self, Shell, RenderMode, redirect? : String) -> Result[String, RenderError]
@@ -104,10 +105,14 @@ pub(all) enum ShellProfile {
   Pwsh7
 }
 pub fn ShellProfile::family(Self) -> Shell
+pub fn ShellProfile::join(Self, Array[String]) -> String
+pub fn ShellProfile::join_args(Self, Array[String]) -> String
 pub fn ShellProfile::name(Self) -> String
 pub fn ShellProfile::parse(String) -> Self?
+pub fn ShellProfile::quote(Self, String) -> String
 pub fn ShellProfile::supports_batch(Self) -> Bool
 pub fn ShellProfile::supports_native(Self) -> Bool
+pub fn ShellProfile::try_join(Self, Array[String]) -> Result[String, RenderError]
 
 #derive(Eq, @debug.Debug)
 pub(all) struct SplitError {

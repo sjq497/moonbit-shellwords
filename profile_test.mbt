@@ -44,6 +44,77 @@ test "profile: concrete profiles map to quoting families" {
 }
 
 ///|
+test "profile: single alias registry keeps both parsers in sync" {
+  let bare_aliases : Array[(String, @shellwords.ShellProfile)] = [
+    ("git_bash", @shellwords.ShellProfile::GitBash),
+    ("gitforwindows", @shellwords.ShellProfile::GitBash),
+    ("git for windows", @shellwords.ShellProfile::GitBash),
+    ("cmdline", @shellwords.ShellProfile::Cmd),
+    ("ps5", @shellwords.ShellProfile::PowerShell5),
+    ("winps", @shellwords.ShellProfile::PowerShell5),
+    ("ps7", @shellwords.ShellProfile::Pwsh7),
+  ]
+  for entry in bare_aliases {
+    let (selector, expected) = entry
+    assert_eq(@shellwords.ShellProfile::parse(selector), Some(expected))
+    assert_eq(@shellwords.Shell::parse(selector), Some(expected.family()))
+  }
+  let path_ambiguous = [
+    "/usr/bin/git_bash", "git_bash.exe", "/usr/bin/gitforwindows", "gitforwindows.exe",
+    "/usr/bin/cmdline", "cmdline.exe", "/usr/bin/ps5", "ps5.exe", "/usr/bin/winps",
+    "winps.exe", "/usr/bin/ps7", "ps7.exe", "git for windows.exe",
+  ]
+  for selector in path_ambiguous {
+    assert_eq(@shellwords.ShellProfile::parse(selector), None)
+    assert_eq(@shellwords.Shell::parse(selector), None)
+  }
+  // Unambiguous executable names continue to work in path/`.exe` form.
+  let executable_paths : Array[(String, @shellwords.ShellProfile)] = [
+    ("C:\\Program Files\\Git\\bin\\bash.exe", @shellwords.ShellProfile::Bash),
+    ("C:\\Program Files\\Git\\usr\\bin\\zsh.exe", @shellwords.ShellProfile::Zsh),
+    ("/usr/bin/pwsh", @shellwords.ShellProfile::Pwsh7),
+    ("powershell.exe", @shellwords.ShellProfile::PowerShell5),
+    ("C:\\Windows\\System32\\cmd.exe", @shellwords.ShellProfile::Cmd),
+  ]
+  for entry in executable_paths {
+    let (path, expected) = entry
+    assert_eq(@shellwords.ShellProfile::parse(path), Some(expected))
+    assert_eq(@shellwords.Shell::parse(path), Some(expected.family()))
+  }
+}
+
+///|
+test "profile: profile-first quote and render delegate to the family" {
+  let command = @shellwords.Command::new("if").arg("a b")
+  for profile in @shellwords.all_profiles() {
+    assert_eq(profile.quote("a b"), profile.family().quote("a b"))
+    assert_eq(profile.join(["if", "a b"]), profile.family().join(["if", "a b"]))
+    assert_eq(
+      profile.join_args(["a b", "-n"]),
+      profile.family().join_args(["a b", "-n"]),
+    )
+    assert_eq(
+      profile.try_join(["if", "a b"]),
+      profile.family().try_join(["if", "a b"]),
+    )
+    assert_eq(command.render_profile(profile), command.render(profile.family()))
+  }
+  assert_eq(
+    @shellwords.ShellProfile::Zsh.join(["noglob", "ARG"]),
+    "command 'noglob' ARG",
+  )
+  assert_eq(@shellwords.ShellProfile::Cmd.join(["if", "ARG"]), "\"if\" ARG")
+  assert_eq(
+    @shellwords.ShellProfile::PowerShell5.join(["if", "ARG"]),
+    "& 'if' ARG",
+  )
+  assert_eq(
+    @shellwords.ShellProfile::Cmd.try_join(["echo", "a\nb"]),
+    Err(@shellwords.RenderError::CmdLineBreak),
+  )
+}
+
+///|
 test "profile: shell parser accepts paths and concrete aliases" {
   assert_eq(
     @shellwords.Shell::parse("/usr/bin/zsh"),

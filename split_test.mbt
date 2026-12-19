@@ -12,7 +12,41 @@ test "split: plain words" {
   assert_eq(@shellwords.split("one").unwrap(), ["one"])
   assert_eq(@shellwords.split("one two three").unwrap(), ["one", "two", "three"])
   assert_eq(@shellwords.split("  one   two  ").unwrap(), ["one", "two"])
-  assert_eq(@shellwords.split("a\tb\nc\rd").unwrap(), ["a", "b", "c\rd"])
+  assert_eq(@shellwords.split("a\tb c\rd").unwrap(), ["a", "b", "c\rd"])
+  assert_eq(@shellwords.split("\n  a\tb \r\n ").unwrap(), ["a", "b"])
+}
+
+///|
+test "split: unquoted line breaks cannot merge two commands" {
+  for input in ["echo a\necho b", "echo a\r\necho b"] {
+    let err = @shellwords.split(input).unwrap_err()
+    assert_eq(err.kind, @shellwords.UnsupportedOperator)
+    assert_eq(err.position, 6)
+    assert_eq(err.describe(), "unsupported shell operator at character 6")
+  }
+  // Blank lines, trailing comments and comment-only lines are not commands.
+  assert_eq(@shellwords.split("echo a\n\n  \n").unwrap(), ["echo", "a"])
+  assert_eq(
+    @shellwords.split_with("echo a\n# trailing", comments=true).unwrap(),
+    ["echo", "a"],
+  )
+  assert_eq(
+    @shellwords.split_with("# lead\n# more\necho a\n\n   \n", comments=true).unwrap(),
+    ["echo", "a"],
+  )
+  // Without comments, a `#` line after the command is another command token.
+  assert_eq(
+    @shellwords.split("echo a\n# note").unwrap_err().kind,
+    @shellwords.UnsupportedOperator,
+  )
+  assert_eq(
+    @shellwords.split_with("echo a\n# note\nnext", comments=true).unwrap_err().position,
+    6,
+  )
+  // A newline inside quotes or after a backslash is data/continuation, not a
+  // command boundary.
+  assert_eq(@shellwords.split("echo 'a\nb'").unwrap(), ["echo", "a\nb"])
+  assert_eq(@shellwords.split("echo a\\\nb").unwrap(), ["echo", "ab"])
 }
 
 ///|
@@ -123,11 +157,22 @@ test "split: errors carry the offending position" {
 
 ///|
 test "split: CRLF line endings and lone CR" {
-  // CRLF is one line break, so Windows command lines split correctly.
-  assert_eq(@shellwords.split("a\r\nb").unwrap(), ["a", "b"])
+  // CRLF is one line break: trailing CRLF and blank CRLF lines are accepted.
+  assert_eq(@shellwords.split("a\r\n").unwrap(), ["a"])
+  assert_eq(@shellwords.split("a\r\n\r\n  ").unwrap(), ["a"])
+  // CRLF between commands is rejected at the CR position.
+  let crlf_command = @shellwords.split("a\r\nb").unwrap_err()
+  assert_eq(crlf_command.kind, @shellwords.UnsupportedOperator)
+  assert_eq(crlf_command.position, 1)
+  let comment_then_command = @shellwords.split_with(
+    "echo hi # note\r\nnext",
+    comments=true,
+  ).unwrap_err()
+  assert_eq(comment_then_command.kind, @shellwords.UnsupportedOperator)
+  assert_eq(comment_then_command.position, 14)
   assert_eq(
-    @shellwords.split_with("echo hi # note\r\nnext", comments=true).unwrap(),
-    ["echo", "hi", "next"],
+    @shellwords.split_with("echo hi # note\r\n", comments=true).unwrap(),
+    ["echo", "hi"],
   )
   // A backslash-CRLF is a line continuation.
   assert_eq(@shellwords.split("cmd \\\r\n  next").unwrap(), ["cmd", "next"])

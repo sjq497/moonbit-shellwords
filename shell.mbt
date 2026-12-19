@@ -143,49 +143,48 @@ pub fn ShellProfile::supports_batch(self : ShellProfile) -> Bool {
 }
 
 ///|
-/// Bare profile names and aliases accepted without a path or `.exe` suffix.
-fn bare_profile_alias(token : String) -> ShellProfile? {
-  match token {
-    "sh" => Some(Sh)
-    "bash" => Some(Bash)
-    "dash" => Some(Dash)
-    "zsh" => Some(Zsh)
-    "ksh" | "ksh93" => Some(Ksh)
-    "mksh" => Some(Mksh)
-    "git-bash"
-    | "git bash"
-    | "gitbash"
-    | "git_bash"
-    | "gitforwindows"
-    | "git for windows" => Some(GitBash)
-    "msys" | "msys2" | "ucrt64" | "clang64" | "clangarm64" => Some(Msys2)
-    "cmd" | "cmdline" => Some(Cmd)
-    "powershell"
-    | "powershell5"
-    | "powershell5.1"
-    | "powershell 5"
-    | "powershell 5.1"
-    | "ps5"
-    | "winps"
-    | "windowspowershell"
-    | "windows powershell"
-    | "windows powershell 5"
-    | "windows powershell 5.1" => Some(PowerShell5)
-    "pwsh7" | "pwsh" | "pwsh 7" | "powershell7" | "powershell 7" | "ps7" =>
-      Some(Pwsh7)
-    _ => None
-  }
+/// Quote one argument value with this concrete profile's quoting family.
+///
+/// Profiles inherit the exact argument-position rules of [`Shell::quote`];
+/// this convenience keeps profile-aware callers from having to unwrap the
+/// family manually.
+pub fn ShellProfile::quote(self : ShellProfile, value : String) -> String {
+  self.family().quote(value)
 }
 
 ///|
-/// Unambiguous profile names accepted in path style (a selector containing a
-/// path separator or a `.exe` suffix).
+/// Join an argv vector (program first) with this concrete profile's rules.
+pub fn ShellProfile::join(self : ShellProfile, args : Array[String]) -> String {
+  self.family().join(args)
+}
+
+///|
+/// Join argument fragments without program-position rules for this profile.
+pub fn ShellProfile::join_args(
+  self : ShellProfile,
+  args : Array[String],
+) -> String {
+  self.family().join_args(args)
+}
+
+///|
+/// Checked variant of [`ShellProfile::join`] with the same NUL and cmd CR/LF
+/// rejection contract as [`Shell::try_join`].
+pub fn ShellProfile::try_join(
+  self : ShellProfile,
+  args : Array[String],
+) -> Result[String, RenderError] {
+  self.family().try_join(args)
+}
+
+///|
+/// Single profile-alias registry shared by both parsing entry points.
 ///
-/// Short or host-ambiguous aliases such as `ps`, `ps5`, `ps7`, `win`, `winps`,
-/// `cmdline`, `git_bash` and `gitforwindows` are deliberately absent: real
-/// executables with those names exist (for example `/usr/bin/ps`), so path
-/// style inputs only accept shell-specific executable names.
-fn path_profile_alias(token : String) -> ShellProfile? {
+/// `path_style` is true when the caller supplied a path separator or `.exe`
+/// suffix. In that mode, short or host-ambiguous aliases are rejected so that
+/// real executables such as `/usr/bin/ps`, `ps.exe`, `cmdline.exe` or
+/// `/usr/bin/git_bash` are never mistaken for a shell profile.
+fn profile_alias(token : String, path_style : Bool) -> ShellProfile? {
   match token {
     "sh" => Some(Sh)
     "bash" => Some(Bash)
@@ -193,6 +192,7 @@ fn path_profile_alias(token : String) -> ShellProfile? {
     "zsh" => Some(Zsh)
     "ksh" | "ksh93" => Some(Ksh)
     "mksh" => Some(Mksh)
+    // Shell-specific executable names that are safe in path/`.exe` form.
     "git-bash" | "git bash" | "gitbash" => Some(GitBash)
     "msys" | "msys2" | "ucrt64" | "clang64" | "clangarm64" => Some(Msys2)
     "cmd" => Some(Cmd)
@@ -206,6 +206,17 @@ fn path_profile_alias(token : String) -> ShellProfile? {
     | "windows powershell 5"
     | "windows powershell 5.1" => Some(PowerShell5)
     "pwsh7" | "pwsh" | "pwsh 7" | "powershell7" | "powershell 7" => Some(Pwsh7)
+    // Bare-only convenience aliases. Their names collide with ordinary
+    // executables or are not real executable file names.
+    "git_bash" | "gitforwindows" | "git for windows" =>
+      if path_style {
+        None
+      } else {
+        Some(GitBash)
+      }
+    "cmdline" => if path_style { None } else { Some(Cmd) }
+    "ps5" | "winps" => if path_style { None } else { Some(PowerShell5) }
+    "ps7" => if path_style { None } else { Some(Pwsh7) }
     _ => None
   }
 }
@@ -219,11 +230,7 @@ fn path_profile_alias(token : String) -> ShellProfile? {
 pub fn ShellProfile::parse(text : String) -> ShellProfile? {
   let raw = text.trim().to_owned()
   let token = normalize_shell_token(raw)
-  if has_path_separator(raw) || has_exe_suffix(raw) {
-    path_profile_alias(token)
-  } else {
-    bare_profile_alias(token)
-  }
+  profile_alias(token, has_path_separator(raw) || has_exe_suffix(raw))
 }
 
 ///|

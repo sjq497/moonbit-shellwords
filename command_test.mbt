@@ -165,8 +165,8 @@ test "command: program position handles reserved and assignment words" {
     @shellwords.Command::new("rem").arg("x").render(@shellwords.Shell::Cmd),
     "\"rem\" x",
   )
-  // zsh-specific reserved words are quoted as program names too.
-  for word in ["repeat", "foreach", "end", "nocorrect"] {
+  // zsh/ksh93-specific reserved words are quoted as program names too.
+  for word in ["repeat", "foreach", "end", "nocorrect", "namespace"] {
     assert_eq(
       @shellwords.Command::new(word).arg("ARG").render(@shellwords.Shell::Posix),
       "'" + word + "' ARG",
@@ -488,6 +488,24 @@ test "command: PowerShell native renderer covers PS5 and PS7 branches" {
     .arg("tail|c\\")
     .render_powershell_native()
   assert_eq(pipe_backslashes.contains("\"\""), true)
+  // PowerShell 7 still parses unquoted `&&` as a pipeline chain in the legacy
+  // stop-parsing branch; any argument containing it switches the whole legacy
+  // argument vector to the PowerShell-aware double-quoted encoding.
+  let chained = @shellwords.Command::new("python")
+    .arg("x&&Set-Content")
+    .arg("a\"b&&c")
+  let chained_rendered = chained.render_powershell_native()
+  assert_eq(
+    chained_rendered.contains("--% \"x&&Set-Content\" \"a\"\"b&&c\""),
+    true,
+  )
+  assert_eq(
+    chained.try_render_mode(
+      @shellwords.Shell::PowerShell,
+      @shellwords.RenderMode::Native,
+    ),
+    Ok(chained_rendered),
+  )
   // Smart quotes are PowerShell delimiters; fall back to language-level
   // single-quoted literals for safety.
   let smart = @shellwords.Command::new("python").arg("a\u{201c}| b\u{201d}")
@@ -500,7 +518,7 @@ test "command: PowerShell native renderer covers PS5 and PS7 branches" {
     smart_single.render_powershell_native(),
     smart_single.render(@shellwords.Shell::PowerShell),
   )
-  // Commands without pipes use standard CRT escaping in the legacy branch,
+  // Commands without `|`/`&&` use standard CRT escaping in the legacy branch,
   // which is also compatible with CommandLineToArgvW targets.
   let quoted = @shellwords.Command::new("python").arg("a\"b")
   assert_eq(quoted.render_powershell_native().contains("a\\\"b"), true)

@@ -42,7 +42,9 @@ jobs:
         run: moon check --deny-warn
 
       - name: format and interface diff
+        shell: bash
         run: |
+          set -euo pipefail
           moon fmt
           moon info
           git diff --exit-code

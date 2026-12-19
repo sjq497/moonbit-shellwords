@@ -122,11 +122,20 @@ fn contains_powershell_smart_quote(value : String) -> Bool {
 }
 
 ///|
-fn contains_pipe(value : String) -> Bool {
-  for c in value {
-    if c == '|' {
+/// Whether an argument contains an operator that PowerShell's stop-parsing
+/// legacy branch still recognizes unless the argument is double-quoted: `|`
+/// and the PowerShell 7 pipeline-chain operator `&&`.
+fn contains_powershell_legacy_operator(value : String) -> Bool {
+  let chars = value.to_array()
+  let mut i = 0
+  while i < chars.length() {
+    if chars[i] == '|' {
       return true
     }
+    if chars[i] == '&' && i + 1 < chars.length() && chars[i + 1] == '&' {
+      return true
+    }
+    i = i + 1
   }
   false
 }
@@ -259,7 +268,8 @@ fn is_posix_reserved_word(program : String) -> Bool {
     | "repeat"
     | "foreach"
     | "end"
-    | "nocorrect" => true
+    | "nocorrect"
+    | "namespace" => true
     _ => false
   }
 }
@@ -428,16 +438,17 @@ fn append_output_redirect(
 }
 
 ///|
-/// Encode one argument for a pipe-containing Windows PowerShell 5.1 / Legacy
-/// stop-parsing command.
+/// Encode one argument for a Windows PowerShell 5.1 / Legacy stop-parsing
+/// command that contains `|` or `&&`.
 ///
 /// Every argument is wrapped in double quotes and ASCII literal quotes are
 /// encoded as two adjacent quotes, with backslash runs doubled before a quote
-/// or the closing quote. This is safe for CRT/UCRT parsers and keeps `|`
-/// inside PowerShell's naive quote state, but CommandLineToArgvW parses
-/// adjacent quotes differently across arguments; use `render_create_process`
-/// for CommandLineToArgvW targets that need exact argv with pipes and quotes.
-fn quote_powershell_legacy_pipe_arg(value : String) -> String {
+/// or the closing quote. This is safe for CRT/UCRT parsers and keeps `|` and
+/// PowerShell 7 pipeline-chain `&&` inside PowerShell's naive quote state, but
+/// CommandLineToArgvW parses adjacent quotes differently across arguments; use
+/// `render_create_process` for CommandLineToArgvW targets that need exact argv
+/// with these operators and quotes.
+fn quote_powershell_legacy_operator_arg(value : String) -> String {
   let buf = StringBuilder()
   buf.write_char('"')
   let mut backslashes = 0
@@ -470,6 +481,8 @@ fn quote_powershell_legacy_pipe_arg(value : String) -> String {
 /// Windows PowerShell 5.1 / PowerShell 7 `Legacy` drops empty arguments and
 /// mishandles quotes, so that branch uses stop-parsing mode with CRT-encoded
 /// arguments. PowerShell 7.3+ `Windows`/`Standard` uses single-quoted literals.
+/// Arguments containing `|` or the PowerShell 7 pipeline-chain operator `&&`
+/// use a PowerShell-aware double-quoted legacy encoding so they stay literal.
 ///
 /// Platform limitations that no single command line can remove: `%VAR%`
 /// expands in the legacy stop-parsing branch; a literal argument equal to
@@ -498,7 +511,7 @@ fn render_powershell_native_command(
     // single-quoted invocation instead; the checked API rejects these inputs.
     return render_command_parts(PowerShell, program, args)
   }
-  let mut has_legacy_pipe = false
+  let mut has_legacy_operator = false
   let mut has_missing_legacy = false
   for arg in args {
     if contains_powershell_smart_quote(arg) {
@@ -506,8 +519,8 @@ fn render_powershell_native_command(
       // after `--%`. Single-quoted language-level literals are safe.
       return render_command_parts(PowerShell, program, args)
     }
-    if contains_pipe(arg) {
-      has_legacy_pipe = true
+    if contains_powershell_legacy_operator(arg) {
+      has_legacy_operator = true
     }
     if contains_powershell_native_line_break(arg) {
       // The legacy branch is a PowerShell command line; line terminators and
@@ -522,10 +535,10 @@ fn render_powershell_native_command(
   let raw_args : Array[String] = []
   for arg in args {
     ps7_args.push(quote_powershell(arg))
-    if has_legacy_pipe {
-      raw_args.push(quote_powershell_legacy_pipe_arg(arg))
+    if has_legacy_operator {
+      raw_args.push(quote_powershell_legacy_operator_arg(arg))
     } else {
-      // No PowerShell pipeline character in the command: standard MSVCRT
+      // No PowerShell pipeline/chain operator in the command: standard MSVCRT
       // quoting works for both CRT and CommandLineToArgvW targets.
       raw_args.push(quote_create_process(arg))
     }
@@ -567,6 +580,18 @@ fn render_powershell_native_command(
 /// line even inside quotes. `try_render_mode` reports `CmdLineBreak` instead.
 pub fn Command::render(self : Command, shell : Shell) -> String {
   render_command_parts(shell, self.program, self.args)
+}
+
+///|
+/// Render the command for a concrete terminal profile.
+///
+/// This is a profile-first shorthand for `render(profile.family())`; it uses
+/// the same program-position, quoting and fail-closed cmd CR/LF rules.
+pub fn Command::render_profile(
+  self : Command,
+  profile : ShellProfile,
+) -> String {
+  self.render(profile.family())
 }
 
 ///|
@@ -674,7 +699,8 @@ pub fn Command::render_cmd_batch(self : Command, redirect? : String) -> String {
 /// output to `redirect`.
 ///
 /// Use this for native `.exe` programs across Windows PowerShell 5.1 and
-/// PowerShell 7+. Arguments with `|` use the CRT-compatible legacy encoding;
+/// PowerShell 7+. Arguments with `|` or `&&` use the PowerShell-aware legacy
+/// double-quote encoding;
 /// arguments with U+2018..U+201E fall back to safe language-level literals
 /// (exact on PowerShell 7.3+). See `render_powershell_native_command` for the
 /// platform limits and use `try_render(..., native=true)` to detect the

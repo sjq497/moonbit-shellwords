@@ -11,6 +11,19 @@ test "quote_posix: safe words stay bare" {
   // Leading `=` is quoted for zsh's EQUALS expansion; mid-word `=` stays bare.
   assert_eq(@shellwords.quote_posix("=ls"), "'=ls'")
   assert_eq(@shellwords.quote_posix("a=b"), "a=b")
+  // zsh MAGIC_EQUAL_SUBST expands a trailing `=cmd` when the first `=` is
+  // immediately followed by another `=`; the whole word must be quoted.
+  assert_eq(@shellwords.quote_posix("a==ls"), "'a==ls'")
+  assert_eq(@shellwords.quote_posix("a:==ls"), "'a:==ls'")
+  assert_eq(@shellwords.quote_posix("--x==ls"), "'--x==ls'")
+  assert_eq(@shellwords.quote_posix("a=="), "'a=='")
+  // MAGIC_EQUAL_SUBST also expands an `=cmd` component after a colon in an
+  // assignment-style value. Whole-word quoting is conservative but safe.
+  assert_eq(@shellwords.quote_posix("a:=ls"), "'a:=ls'")
+  assert_eq(@shellwords.quote_posix("a=b:c:=ls"), "'a=b:c:=ls'")
+  // Any `==` is quoted conservatively; this also covers mixed-quoted values
+  // where an otherwise inert `==` can follow a quoted segment.
+  assert_eq(@shellwords.quote_posix("a=b==ls"), "'a=b==ls'")
 }
 
 ///|
@@ -46,6 +59,12 @@ test "quote_posix_mixed" {
   assert_eq(@shellwords.quote_posix_mixed("--x=a b"), "--x=a' 'b")
   assert_eq(@shellwords.quote_posix_mixed("=ls"), "'=ls'")
   assert_eq(@shellwords.quote_posix_mixed("=a b"), "'=a b'")
+  // MAGIC_EQUAL_SUBST protection must quote the whole word, even when the
+  // `==` occurs after a part that would otherwise stay bare.
+  assert_eq(@shellwords.quote_posix_mixed("a b==ls"), "'a b==ls'")
+  assert_eq(@shellwords.quote_posix_mixed("a:==ls"), "'a:==ls'")
+  assert_eq(@shellwords.quote_posix_mixed("a=b c:=ls"), "'a=b c:=ls'")
+  assert_eq(@shellwords.quote_posix_mixed("a=b==ls"), "'a=b==ls'")
 }
 
 ///|

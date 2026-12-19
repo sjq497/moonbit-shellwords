@@ -157,6 +157,23 @@ CORPUS = [
     "=ls",
     "=foo:bar",
     "=./tool",
+    # zsh's MAGIC_EQUAL_SUBST expands `=cmd` when the first `=` is directly
+    # followed by another `=` (`a==ls`); a later `==` in the assigned value is
+    # inert (`a=b==ls`) and should stay bare.
+    "a==ls",
+    "a:==ls",
+    "--x==ls",
+    "a==b==ls",
+    "a=b==ls",
+    "a b==ls",
+    "a=b:c:=ls",
+    "a:=ls",
+    # PowerShell 7 still treats unquoted `&&` as a pipeline chain in the
+    # legacy stop-parsing branch; native rendering must quote it.
+    "a&&b",
+    "x&&Set-Content",
+    'a"b&&c',
+    "https://example.test/?a=1&&b=2",
 ]
 
 

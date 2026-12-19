@@ -161,14 +161,17 @@ def shell_environment(shell: str, all_shells: list[str]) -> dict[str, str]:
     return env
 
 
-def roundtrip(shell: str, quoted: str, env: dict[str, str]) -> tuple[int, bytes, str]:
+def roundtrip(
+    shell: str, quoted: str, env: dict[str, str], setup: str = ""
+) -> tuple[int, bytes, str]:
     script = tempfile.NamedTemporaryFile(
         "w", suffix=".sh", delete=False, encoding="utf-8", newline="\n"
     )
     try:
         script.write(
             "#!/bin/sh\n"
-            "set -- " + quoted + "\n"
+            + setup
+            + "set -- " + quoted + "\n"
             "if [ \"$#\" -ne 1 ]; then echo \"ARGC=$#\" >&2; exit 3; fi\n"
             "printf %s \"$1\" | base64 | tr -d '\\n'\n"
         )
@@ -225,23 +228,30 @@ def main(argv: list[str] | None = None) -> int:
     total_failures = 0
     for shell in shells:
         env = shell_environment(shell, shells)
-        failures: list[tuple[str, str, bytes, str]] = []
-        for value, quoted in zip(CORPUS, quoted_values):
-            code, actual, stderr = roundtrip(shell, quoted, env)
-            if code != 0 or actual != value.encode("utf-8"):
-                failures.append((value, quoted, actual, stderr))
-        total_failures += len(failures)
-        print(
-            f"{shell} [{shell_version(shell)}]: "
-            f"{len(CORPUS)} values, {len(failures)} mismatch(es)"
-        )
-        for value, quoted, actual, stderr in failures[:10]:
+        base = os.path.splitext(os.path.basename(shell))[0].lower()
+        modes = [("", "")]
+        if base == "zsh":
+            # MAGIC_EQUAL_SUBST is commonly enabled by user zsh configuration;
+            # a==ls must still arrive as one unchanged argument.
+            modes.append((" [MAGIC_EQUAL_SUBST]", "setopt MAGIC_EQUAL_SUBST\n"))
+        for suffix, setup in modes:
+            failures: list[tuple[str, str, bytes, str]] = []
+            for value, quoted in zip(CORPUS, quoted_values):
+                code, actual, stderr = roundtrip(shell, quoted, env, setup)
+                if code != 0 or actual != value.encode("utf-8"):
+                    failures.append((value, quoted, actual, stderr))
+            total_failures += len(failures)
             print(
-                f"  MISMATCH value={value!r} quoted={quoted!r} "
-                f"actual={actual!r} stderr={stderr[:200]!r}"
+                f"{shell} [{shell_version(shell)}]{suffix}: "
+                f"{len(CORPUS)} values, {len(failures)} mismatch(es)"
             )
-        if len(failures) > 10:
-            print(f"  ... and {len(failures) - 10} more")
+            for value, quoted, actual, stderr in failures[:10]:
+                print(
+                    f"  MISMATCH value={value!r} quoted={quoted!r} "
+                    f"actual={actual!r} stderr={stderr[:200]!r}"
+                )
+            if len(failures) > 10:
+                print(f"  ... and {len(failures) - 10} more")
     return 1 if total_failures else 0
 
 

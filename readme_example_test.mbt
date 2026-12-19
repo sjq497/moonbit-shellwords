@@ -1,6 +1,7 @@
-// Keeps the snippets in README.md honest: the code below is copied from the
-// "快速开始" section, so a documentation edit that stops compiling breaks the
-// test suite instead of silently rotting.
+// Mirrors the snippets in README.md: the code below is copied from the
+// "快速开始" section, so the published snippets stay compilable and their
+// expected output is pinned here. This test does not read README.md itself;
+// keep this mirror in sync when the documentation snippets change.
 
 ///|
 test "readme: quick start snippets" {

@@ -559,6 +559,25 @@ test "cli: JSON output paths" {
     env,
   )
   assert_eq(render_batch_ctrlz.exit_code, 1)
+  // `join` is also a command-fragment generator: its cmd target and cmd
+  // columns must reject U+001A just like quote and render. Direct cmd.exe
+  // command lines remain available through the library API.
+  for
+    args in [
+      ["join", "--shell", "cmd", "--", "echo", "x\u{1a}echo PWNED"],
+      ["join", "--shell", "cmd", "--json", "--", "echo", "x\u{1a}echo PWNED"],
+      ["join", "--all", "--", "echo", "x\u{1a}echo PWNED"],
+      ["join", "--all", "--json", "--", "echo", "x\u{1a}echo PWNED"],
+    ] {
+    let rejected = run_text(args, env)
+    assert_eq(rejected.exit_code, 1)
+    assert_true(rejected.stderr.has_prefix("shellwords: U+001A"))
+  }
+  let join_posix_ctrlz = run_text(
+    ["join", "--shell", "posix", "--", "echo", "x\u{1a}echo PWNED"],
+    env,
+  )
+  assert_eq(join_posix_ctrlz.exit_code, 0)
 }
 
 ///|
@@ -695,6 +714,50 @@ test "cli: render uses strict modes and cmd program position is injection-safe" 
 }
 
 ///|
+test "cli: targets retain profile metadata and help is registry-driven" {
+  let env = test_env([])
+  let ps5 = resolve_selector_text("powershell5", env).unwrap()
+  assert_eq(ps5.name(), "powershell5")
+  assert_eq(ps5.family, @lib.Shell::PowerShell)
+  assert_eq(ps5.profile, Some(@lib.ShellProfile::PowerShell5))
+  assert_eq(ps5.supports_native(), true)
+  assert_eq(ps5.supports_batch(), false)
+  let family_target = resolve_selector_text("ps", env).unwrap()
+  assert_eq(family_target.name(), "powershell")
+  assert_eq(family_target.family, @lib.Shell::PowerShell)
+  assert_eq(family_target.profile, None)
+  assert_eq(family_target.supports_native(), true)
+  let zsh = resolve_selector_text("/usr/bin/zsh", env).unwrap()
+  assert_eq(zsh.name(), "zsh")
+  assert_eq(zsh.family, @lib.Shell::Posix)
+  assert_eq(zsh.profile, Some(@lib.ShellProfile::Zsh))
+  assert_eq(zsh.supports_native(), false)
+  assert_eq(zsh.supports_batch(), false)
+  let cmd = resolve_selector_text("cmd", env).unwrap()
+  assert_eq(cmd.name(), "cmd")
+  assert_eq(cmd.supports_batch(), true)
+  assert_eq(cmd.supports_native(), false)
+  // Help and unknown-shell diagnostics are generated from the profile registry.
+  assert_true(usage.contains("auto"))
+  assert_true(usage.contains("posix"))
+  assert_true(usage.contains("powershell"))
+  for profile in @lib.all_profiles() {
+    assert_true(
+      usage.contains(profile.name()),
+      msg="usage must list every profile",
+    )
+  }
+  match resolve_selector_text("fish", env) {
+    Err(message) =>
+      assert_true(
+        message.contains("pwsh7") && message.contains("fish"),
+        msg="unknown-shell error must list the registry and bad selector",
+      )
+    Ok(_) => assert_true(false, msg="fish must not resolve to a target")
+  }
+}
+
+///|
 test "cli: environment auto detection covers supported terminals" {
   assert_eq(
     detect_profile_from_env(test_env([("SHELL", "/usr/bin/zsh")])),
@@ -740,7 +803,23 @@ test "cli: environment auto detection covers supported terminals" {
     ),
     None,
   )
-  // cmd.exe with PROMPT and no PowerShell module path is unambiguous cmd.
+  // A standard Windows installation sets a machine-wide WindowsPowerShell
+  // PSModulePath. A clean cmd.exe and a PowerShell 5.1 launched from cmd then
+  // have identical environment signals, so auto detection must fail closed.
+  assert_eq(
+    detect_profile_from_env(
+      test_env([
+        ("OS", "Windows_NT"),
+        ("PROMPT", "$P$G"),
+        (
+          "PSModulePath", "C:\\Program Files\\WindowsPowerShell\\Modules;C:\\Windows\\system32\\WindowsPowerShell\\v1.0\\Modules",
+        ),
+        ("COMSPEC", "C:\\Windows\\System32\\cmd.exe"),
+      ]),
+    ),
+    None,
+  )
+  // Without a PowerShell module path, PROMPT alone identifies cmd.exe.
   assert_eq(
     detect_profile_from_env(
       test_env([
@@ -794,6 +873,45 @@ test "cli: environment auto detection covers supported terminals" {
     ),
     None,
   )
+  // PowerShell 5.1 launched from Git Bash keeps MSYSTEM/SHELL and adds (or
+  // inherits) a WindowsPowerShell module path. This must fail closed instead of
+  // guessing Git Bash and emitting POSIX quoting for a PowerShell process.
+  assert_eq(
+    detect_profile_from_env(
+      test_env([
+        ("OS", "Windows_NT"),
+        ("MSYSTEM", "MINGW64"),
+        ("SHELL", "C:\\Program Files\\Git\\usr\\bin\\bash.exe"),
+        (
+          "PSModulePath", "C:\\Program Files\\WindowsPowerShell\\Modules;C:\\Windows\\system32\\WindowsPowerShell\\v1.0\\Modules",
+        ),
+      ]),
+    ),
+    None,
+  )
+  // Custom module paths do not contain the word "powershell"; the presence of
+  // PSModulePath alone must still make the nested environment fail closed.
+  let custom_module_paths : Array[Array[(String, String)]] = [
+    [
+      ("OS", "Windows_NT"),
+      ("MSYSTEM", "MINGW64"),
+      ("SHELL", "C:\\Program Files\\Git\\usr\\bin\\bash.exe"),
+      ("PSModulePath", "C:\\CustomModules"),
+    ],
+    [
+      ("OS", "Linux"),
+      ("SHELL", "/bin/bash"),
+      ("PSModulePath", "/opt/custom/modules"),
+    ],
+    [
+      ("OS", "Windows_NT"),
+      ("COMSPEC", "C:\\Windows\\System32\\cmd.exe"),
+      ("PSModulePath", "C:\\CustomModules"),
+    ],
+  ]
+  for entries in custom_module_paths {
+    assert_eq(detect_profile_from_env(test_env(entries)), None)
+  }
   // A POSIX SHELL plus cmd's PROMPT is a mixed environment and must fail closed.
   assert_eq(
     detect_profile_from_env(

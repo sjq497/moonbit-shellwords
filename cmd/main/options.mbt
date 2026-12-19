@@ -1,46 +1,56 @@
-// CLI argument parsing, target selection and environment-based auto detection.
+// CLI option parsing and validation. Target resolution and `--shell auto`
+// environment detection live in target.mbt.
 
 ///|
-let usage : String =
-  #|shellwords - quote, escape, split and render shell command lines
-  #|
-  #|Usage:
-  #|  shellwords split [-c|--comments] [--json] [--] <command-line>
-  #|  shellwords quote [-s|--shell <target>] [-a|--all] [--json] [--] <value>...
-  #|  shellwords join  [-s|--shell <target>] [-a|--all] [--json] [--] <program> [arg]...
-  #|  shellwords render [-s|--shell <target>] [--native|--batch] [-r|--redirect <path>] [--] <program> [arg]...
-  #|  shellwords help
-  #|  shellwords <subcommand> --help|-h
-  #|
-  #|Targets:
-  #|  posix, sh, bash, dash, zsh, ksh, mksh, git-bash, msys2,
-  #|  cmd, powershell, powershell5, pwsh7, auto
-  #|
-  #|`quote`, `join` and `render` need an explicit target: pass --shell, set
-  #|SHELLWORDS_SHELL, or use --shell auto for best-effort environment detection.
-  #|`--shell auto` fails closed (exit 1) when inherited variables conflict, for
-  #|example cmd.exe launched from PowerShell or Git Bash launched from pwsh.
-  #|`--all` shows the three quoting families and cannot be combined with --shell.
-  #|`quote` rejects NUL everywhere and cmd CR/LF (also in --all) like join/render.
-  #|`render` prints one command line; `--native` requires a PowerShell target,
-  #|`--batch` requires cmd, and `--redirect` appends output redirection.
-  #|
-  #|Each subcommand accepts only the options listed above; options must precede
-  #|the first positional argument. `--` ends option parsing: everything after
-  #|it is data, even when it starts with `-`. `--shell=NAME` and
-  #|`--redirect=PATH` are also accepted.
-  #|
-  #|Exit codes: 0 success, 1 usage/option error, 2 split error.
-  #|
-  #|Examples:
-  #|  shellwords split "git commit -m 'hello world'"
-  #|  shellwords quote --shell posix "hello world"
-  #|  shellwords join --shell zsh git commit -m "hello world"
-  #|  shellwords render --shell powershell5 --native -- python -c "print(1)"
-  #|  shellwords render --shell git-bash -- ls "a b"
-  #|  shellwords quote --shell cmd -- -n
-  #|  shellwords quote --all "it's"
-  #|
+/// Build the help text from the canonical target registry so the displayed
+/// targets cannot drift from the profiles supported by the library.
+fn build_usage() -> String {
+  let lines : Array[String] = [
+    "shellwords - quote, escape, split and render shell command lines",
+    "",
+    "Usage:",
+    "  shellwords split [-c|--comments] [--json] [--] <command-line>",
+    "  shellwords quote [-s|--shell <target>] [-a|--all] [--json] [--] <value>...",
+    "  shellwords join  [-s|--shell <target>] [-a|--all] [--json] [--] <program> [arg]...",
+    "  shellwords render [-s|--shell <target>] [--native|--batch] [-r|--redirect <path>] [--] <program> [arg]...",
+    "  shellwords help",
+    "  shellwords <subcommand> --help|-h",
+    "",
+    "Targets:",
+    "  " + supported_target_selectors(),
+    "",
+    "`quote`, `join` and `render` need an explicit target: pass --shell, set",
+    "SHELLWORDS_SHELL, or use --shell auto for best-effort environment detection.",
+    "`--shell auto` fails closed (exit 1) when inherited variables conflict, for",
+    "example cmd.exe launched from PowerShell, or when standard Windows sets a",
+    "machine-wide PSModulePath alongside PROMPT. `--all` shows the three quoting",
+    "families and cannot be combined with --shell. `quote` rejects NUL everywhere",
+    "and cmd CR/LF (also in --all) like join/render.",
+    "`render` prints one command line; `--native` requires a PowerShell target,",
+    "`--batch` requires cmd, and `--redirect` appends output redirection.",
+    "",
+    "Each subcommand accepts only the options listed above; options must precede",
+    "the first positional argument. `--` ends option parsing: everything after",
+    "it is data, even when it starts with `-`. `--shell=NAME` and",
+    "`--redirect=PATH` are also accepted.",
+    "",
+    "Exit codes: 0 success, 1 usage/option error, 2 split error.",
+    "",
+    "Examples:",
+    "  shellwords split \"git commit -m 'hello world'\"",
+    "  shellwords quote --shell posix \"hello world\"",
+    "  shellwords join --shell zsh git commit -m \"hello world\"",
+    "  shellwords render --shell powershell5 --native -- python -c \"print(1)\"",
+    "  shellwords render --shell git-bash -- ls \"a b\"",
+    "  shellwords quote --shell cmd -- -n",
+    "  shellwords quote --all \"it's\"",
+    "",
+  ]
+  lines.join("\n")
+}
+
+///|
+let usage : String = build_usage()
 
 ///|
 /// Parsed command line options. `shell` stays as the user-supplied selector
@@ -274,299 +284,4 @@ fn validate_flags(command : String, flags : Flags) -> Result[Unit, String] {
     _ => ()
   }
   Ok(())
-}
-
-///|
-/// A resolved shell target: its quoting family plus the concrete profile label
-/// (for diagnostics and future capability checks).
-struct Target {
-  family : @lib.Shell
-  name : String
-}
-
-///|
-/// Read an environment variable from a normalized (uppercase-key) map, also
-/// accepting mixed-case maps (for example `OS` vs `ComSpec`) so tests and
-/// callers do not depend on key casing. Empty and whitespace-only values are
-/// treated as unset.
-fn env_value(env : Map[String, String], key : String) -> String? {
-  let upper = key.to_upper()
-  let raw = match env.get(upper) {
-    Some(value) => Some(value)
-    None => {
-      let mut found : String? = None
-      for candidate, value in env {
-        if candidate.to_upper() == upper {
-          found = Some(value)
-          break
-        }
-      }
-      found
-    }
-  }
-  match raw {
-    Some(value) => {
-      let trimmed = value.trim().to_owned()
-      if trimmed == "" {
-        None
-      } else {
-        Some(trimmed)
-      }
-    }
-    None => None
-  }
-}
-
-///|
-/// Case-insensitive substring test used by environment heuristics.
-fn contains_case_insensitive(text : String, needle : String) -> Bool {
-  text.to_lower().contains(needle.to_lower())
-}
-
-///|
-/// Whether the environment describes Windows.
-fn is_windows_env(env : Map[String, String]) -> Bool {
-  match env_value(env, "OS") {
-    Some(value) => value.to_lower() == "windows_nt"
-    None => env_value(env, "SYSTEMROOT") is Some(_)
-  }
-}
-
-///|
-/// Best-effort profile detection from environment variables.
-///
-/// This is intentionally only used for `--shell auto`: inherited variables can
-/// be stale or conflicting when shells are nested (for example a cmd.exe
-/// launched from PowerShell inherits `PSModulePath`, and Git Bash launched
-/// from cmd inherits `PROMPT`), so callers that need certainty should pass an
-/// explicit `--shell` target.
-///
-/// Contradictory signals return `None` (fail closed) instead of guessing:
-/// * `MSYSTEM` (Git Bash/MSYS2) together with `PROMPT` or any PowerShell 7
-///   module path;
-/// * a POSIX `SHELL` together with Windows shell markers (`PROMPT`, or
-///   `COMSPEC`/`OS=Windows_NT`), unless `MSYSTEM` marks an MSYS/Git Bash child;
-/// * `PROMPT` together with any PowerShell module path (`cmd.exe` exports
-///   `PROMPT` and inherits `PSModulePath` from its parent, a PowerShell
-///   launched from cmd inherits `PROMPT`, and a cmd launched from PowerShell
-///   inherits the PowerShell module path: these signals cannot be told apart,
-///   so neither dialect is safe to guess);
-/// * on POSIX, a non-pwsh `SHELL` together with any PowerShell module path.
-///
-/// For a single unambiguous environment, the detection order is: MSYS/Git
-/// Bash (`MSYSTEM` without `PROMPT`/PowerShell 7 path), PowerShell 5.1's
-/// WindowsPowerShell-only module path (no `PROMPT`), Windows `PROMPT` without
-/// any PowerShell module path for cmd.exe, PowerShell 7 module paths, then
-/// POSIX `SHELL`. `--shell auto` is best-effort; nested shells should pass an
-/// explicit `--shell` or set `SHELLWORDS_SHELL`.
-fn detect_profile_from_env(env : Map[String, String]) -> @lib.ShellProfile? {
-  let has_msystem = env_value(env, "MSYSTEM") is Some(_)
-  let has_prompt = env_value(env, "PROMPT") is Some(_)
-  let has_comspec = env_value(env, "COMSPEC") is Some(_)
-  let has_shell = env_value(env, "SHELL") is Some(_)
-  let module_path = env_value(env, "PSModulePath")
-  let module_has_pwsh7 = match module_path {
-    Some(value) =>
-      contains_case_insensitive(value, "program files\\powershell\\") ||
-      contains_case_insensitive(value, "microsoft.powershell") ||
-      contains_case_insensitive(value, "/powershell/7")
-    None => false
-  }
-  let module_has_windows_powershell = match module_path {
-    Some(value) => contains_case_insensitive(value, "windowspowershell")
-    None => false
-  }
-  let module_has_powershell = match module_path {
-    Some(value) => contains_case_insensitive(value, "powershell")
-    None => false
-  }
-  let windows = is_windows_env(env)
-  // A POSIX SHELL plus Windows shell markers is ambiguous (for example cmd
-  // launched from Git Bash, PowerShell launched from bash/zsh on Windows, or
-  // Git Bash launched from cmd). PROMPT and MSYSTEM are both live markers set
-  // by cmd/bash, so any cross-product of them is a mixed environment and must
-  // fail closed instead of guessing a quoting dialect.
-  if has_msystem && has_prompt {
-    return None
-  }
-  if has_msystem && module_has_pwsh7 {
-    return None
-  }
-  if has_shell && !has_msystem && (has_prompt || (windows && has_comspec)) {
-    return None
-  }
-  if !windows && has_shell && module_has_powershell {
-    // On POSIX, SHELL plus a PowerShell module path means either bash/zsh
-    // launched from pwsh or pwsh launched from bash/zsh; fail closed unless the
-    // SHELL itself names pwsh (then both signals agree on PowerShell 7).
-    match env_value(env, "SHELL") {
-      Some(shell_path) =>
-        match @lib.ShellProfile::parse(shell_path) {
-          Some(@lib.ShellProfile::Pwsh7) => ()
-          _ => return None
-        }
-      None => return None
-    }
-  }
-  if has_prompt && module_path is Some(_) {
-    // cmd.exe exports PROMPT and inherits PSModulePath from its parent; a cmd
-    // launched from pwsh/PowerShell 5.1 and a PowerShell launched from cmd
-    // produce the same signals (even a custom PSModulePath only known to the
-    // child PowerShell). None of these can be distinguished safely, so any
-    // PROMPT + PSModulePath fails closed.
-    return None
-  }
-  if has_msystem {
-    let msystem = match env_value(env, "MSYSTEM") {
-      Some(value) => value.to_lower()
-      None => ""
-    }
-    if msystem.has_prefix("mingw") {
-      return Some(@lib.ShellProfile::GitBash)
-    }
-    if msystem == "msys" ||
-      msystem.has_prefix("ucrt") ||
-      msystem.has_prefix("clang") {
-      return Some(@lib.ShellProfile::Msys2)
-    }
-    return Some(@lib.ShellProfile::GitBash)
-  }
-  if windows &&
-    module_has_windows_powershell &&
-    !module_has_pwsh7 &&
-    !has_prompt &&
-    !has_shell {
-    // Windows PowerShell 5.1 sets only the WindowsPowerShell module path and
-    // does not export PROMPT (launched from PowerShell or a clean environment);
-    // cmd.exe exports PROMPT, and that conflicting case already failed closed.
-    return Some(@lib.ShellProfile::PowerShell5)
-  }
-  if windows && has_prompt && !module_has_powershell {
-    // PROMPT is cmd.exe's own live marker. Any PowerShell module path with
-    // PROMPT was rejected above as ambiguous.
-    return Some(@lib.ShellProfile::Cmd)
-  }
-  if has_comspec &&
-    !has_shell &&
-    !has_msystem &&
-    !module_has_powershell &&
-    windows {
-    // A Windows console with COMSPEC and no POSIX/PowerShell module signal is
-    // cmd. pwsh and PowerShell 5.1 inherit COMSPEC too, so this fallback must
-    // not fire when a PowerShell module path is present.
-    return Some(@lib.ShellProfile::Cmd)
-  }
-  if module_has_pwsh7 {
-    return Some(@lib.ShellProfile::Pwsh7)
-  }
-  if !windows && module_has_powershell {
-    return Some(@lib.ShellProfile::Pwsh7)
-  }
-  match env_value(env, "SHELL") {
-    Some(shell_path) =>
-      match @lib.ShellProfile::parse(shell_path) {
-        Some(profile) => Some(profile)
-        None => None
-      }
-    None => None
-  }
-}
-
-///|
-fn unknown_shell_error(selector : String) -> String {
-  "unknown shell: \{selector} (expected auto, posix, sh, bash, dash, zsh, ksh, mksh, git-bash, msys2, cmd, powershell, powershell5 or pwsh7)"
-}
-
-///|
-fn auto_detect_target(env : Map[String, String]) -> Result[Target, String] {
-  match detect_profile_from_env(env) {
-    Some(profile) => Ok({ family: profile.family(), name: profile.name(), })
-    None =>
-      Err(
-        "cannot detect the current shell from the environment; pass --shell <target> or set SHELLWORDS_SHELL",
-      )
-  }
-}
-
-///|
-/// Resolve one selector string (`auto`, profile, family alias or path).
-fn resolve_selector_text(
-  selector : String,
-  env : Map[String, String],
-) -> Result[Target, String] {
-  let trimmed = selector.trim().to_owned()
-  if trimmed == "" {
-    return Err("empty shell selector")
-  }
-  if trimmed.to_lower() == "auto" {
-    return auto_detect_target(env)
-  }
-  match @lib.ShellProfile::parse(trimmed) {
-    Some(profile) => Ok({ family: profile.family(), name: profile.name(), })
-    None =>
-      match @lib.Shell::parse(trimmed) {
-        Some(family) => Ok({ family, name: family.name(), })
-        None => Err(unknown_shell_error(trimmed))
-      }
-  }
-}
-
-///|
-/// Resolve the target from `--shell`, then `SHELLWORDS_SHELL`, or fail closed.
-/// There is no implicit POSIX fallback: a POSIX-quoted line pasted into cmd.exe
-/// or PowerShell is not safe.
-fn resolve_target(
-  selector : String?,
-  env : Map[String, String],
-) -> Result[Target, String] {
-  let chosen = match selector {
-    Some(value) => value
-    None =>
-      match env_value(env, "SHELLWORDS_SHELL") {
-        Some(value) => value
-        None =>
-          return Err(
-            "missing --shell (pass --shell <target>, set SHELLWORDS_SHELL, or use --shell auto)",
-          )
-      }
-  }
-  resolve_selector_text(chosen, env)
-}
-
-///|
-/// Resolve and validate the target for one subcommand. `quote --all` and
-/// `join --all` return `Ok(None)`; `split` never needs a target.
-fn resolve_command_target(
-  command : String,
-  flags : Flags,
-  env : Map[String, String],
-) -> Result[Target?, String] {
-  match command {
-    "split" => Ok(None)
-    "quote" | "join" =>
-      if flags.all {
-        Ok(None)
-      } else {
-        match resolve_target(flags.shell, env) {
-          Ok(target) => Ok(Some(target))
-          Err(message) => Err(message)
-        }
-      }
-    "render" => {
-      let target = match resolve_target(flags.shell, env) {
-        Ok(target) => target
-        Err(message) => return Err(message)
-      }
-      if flags.native && !target.family.supports_native() {
-        return Err(
-          "--native requires a PowerShell target (powershell, powershell5 or pwsh7)",
-        )
-      }
-      if flags.batch && !target.family.supports_batch() {
-        return Err("--batch requires --shell cmd")
-      }
-      Ok(Some(target))
-    }
-    _ => Err("unknown subcommand: " + command)
-  }
 }

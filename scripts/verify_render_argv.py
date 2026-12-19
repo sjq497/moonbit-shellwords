@@ -290,6 +290,11 @@ def main(argv: list[str] | None = None) -> int:
     work = tempfile.mkdtemp(prefix="shellwords-render-")
     dump = write_dump(work)
     values = safe_values()
+    # Language-level PowerShell quoting has no native-marshaling restrictions:
+    # newlines, `%`, `--%` and every other non-NUL corpus value must bind as a
+    # plain [string]. Native tests keep using the narrower safe subset above.
+    language_values = [value for value in posix_render_values() if "\x00" not in value]
+    language_values.append("--%")
     posix_shells = candidate_shells()
     powershells = powershell_executables()
     if args.require_posix and not posix_shells:
@@ -429,7 +434,9 @@ def main(argv: list[str] | None = None) -> int:
             "  }\n"
             "}\n"
         )
-        ps_language_line = render_with_cli("powershell", ["__shellwords_render_probe", *values])
+        ps_language_line = render_with_cli(
+            "powershell", ["__shellwords_render_probe", *language_values]
+        )
         for label, ps_exe in powershells:
             completed = run_ps(ps_exe, ps_probe + ps_language_line + "\n", os.environ.copy())
             lines = completed.stdout.decode("ascii", "replace").splitlines()
@@ -446,8 +453,11 @@ def main(argv: list[str] | None = None) -> int:
                     break
                 actual.append(base64.b64decode(line).decode("utf-8"))
             if ok:
-                if len(actual) != count or actual != values:
-                    fail(f"render powershell language via {label}", f"count={count} actual={actual!r}")
+                if len(actual) != count or actual != language_values:
+                    fail(
+                        f"render powershell language via {label}",
+                        f"count={count} actual={actual!r} expected={language_values!r}",
+                    )
                 else:
                     print(f"OK   [render powershell language via {label}]")
 
@@ -629,6 +639,38 @@ def main(argv: list[str] | None = None) -> int:
                         fail(f"program position {program} via {os.path.basename(shell)}", f"rendered={rendered!r} stdout={completed.stdout!r} stderr={completed.stderr[:200]!r}")
                     else:
                         print(f"OK   [program position {program} via {os.path.basename(shell)}]")
+            # Additional POSIX/bash/zsh/ksh reserved words must be quoted in
+            # program position and still reach an external executable.
+            extra_reserved = [
+                "for", "while", "until", "case", "do", "done", "then", "else",
+                "elif", "fi", "esac", "in", "function", "select", "coproc",
+                "time", "foreach", "end", "nocorrect", "namespace",
+            ]
+            for program in extra_reserved:
+                path = os.path.join(fake_bin, program)
+                with open(path, "w", encoding="utf-8", newline="\n") as handle:
+                    handle.write(
+                        f'#!/bin/sh\nprintf "PROGRAM_RESERVED:{program}:%s" "$1"\n'
+                    )
+                os.chmod(path, 0o755)
+                rendered = render_with_cli("posix", [program, "ARG"])
+                expected = f"PROGRAM_RESERVED:{program}:ARG"
+                for shell in posix_shells:
+                    env = shell_environment(shell, posix_shells)
+                    env["PATH"] = fake_bin + os.pathsep + env.get("PATH", "")
+                    completed = run_posix(shell, rendered, env, work)
+                    if (
+                        completed.returncode != 0
+                        or completed.stdout.decode("utf-8", "replace") != expected
+                    ):
+                        fail(
+                            f"program position {program} via {os.path.basename(shell)}",
+                            f"rendered={rendered!r} stdout={completed.stdout!r} stderr={completed.stderr[:200]!r}",
+                        )
+                    else:
+                        print(
+                            f"OK   [program position {program} via {os.path.basename(shell)}]"
+                        )
             # zsh resolves `noglob` and `-` as precommand modifiers even when
             # quoted; the renderer must prefix them with `command` so the
             # external program is executed in every POSIX shell.
@@ -682,13 +724,19 @@ def main(argv: list[str] | None = None) -> int:
                             f"OK   [program position %x via {os.path.basename(shell)}]"
                         )
         if os.name == "nt":
-            for name, marker, program in [("if.cmd", "PROGRAM_CMD_IF", "if"), ("@foo.cmd", "PROGRAM_ATFOO", "@foo")]:
+            cmd_programs = [
+                ("if.cmd", "PROGRAM_CMD_IF", "if"),
+                ("for.cmd", "PROGRAM_CMD_FOR", "for"),
+                ("rem.cmd", "PROGRAM_CMD_REM", "rem"),
+                ("@foo.cmd", "PROGRAM_ATFOO", "@foo"),
+            ]
+            for name, marker, _program in cmd_programs:
                 with open(os.path.join(fake_bin, name), "w", encoding="ascii", newline="\r\n") as handle:
                     handle.write(f"@echo {marker} %1\r\n")
-            for program in ["if", "@foo"]:
+            for _name, marker, program in cmd_programs:
                 rendered = render_with_cli("cmd", [program, "ARG"])
                 completed = run_cmd("cd /d " + subprocess.list2cmdline([fake_bin]) + "\r\n" + rendered, work, os.environ.copy())
-                expected = "PROGRAM_CMD_IF ARG" if program == "if" else "PROGRAM_ATFOO ARG"
+                expected = marker + " ARG"
                 if completed.returncode != 0 or completed.stdout.decode("utf-8", "replace").strip() != expected:
                     fail(f"program position {program} via cmd.exe", f"rendered={rendered!r} stdout={completed.stdout!r} stderr={completed.stderr[:200]!r}")
                 else:

@@ -12,9 +12,10 @@ pub(all) enum SplitErrorKind {
   UnterminatedDoubleQuote
   /// The input ends with a lone backslash outside quotes.
   TrailingEscape
-  /// An unquoted shell control operator (`;`, `&`, `|`, `<`, `>`, `(`, `)`)
-  /// was found. `split` only handles simple command lines, not pipelines,
-  /// redirections, command lists or subshells.
+  /// An unquoted shell control operator (`;`, `&`, `|`, `<`, `>`, `(`, `)`) or
+  /// an unquoted line break separating a second command was found. `split`
+  /// only handles one simple command, not pipelines, redirections, command
+  /// lists or subshells.
   UnsupportedOperator
   /// A NUL character (U+0000) was found. Operating-system argv strings cannot
   /// contain NUL, so such an input has no valid argv result.
@@ -44,16 +45,19 @@ pub fn SplitError::describe(self : SplitError) -> String {
 }
 
 ///|
-/// Split a simple POSIX shell command line into words.
+/// Split one simple POSIX shell command line into words.
 ///
 /// Handles single quotes, double quotes, backslash escapes, `\`-newline line
 /// continuations and runs of blanks. `#` is *not* treated as a comment unless
 /// `comments` is enabled.
 ///
-/// Only simple commands are supported: an unquoted shell control operator
+/// Only one simple command is supported: an unquoted shell control operator
 /// (`;`, `&`, `|`, `<`, `>`, `(`, `)`) is rejected with `UnsupportedOperator`
-/// instead of being glued onto a neighbouring word. NUL (U+0000) is rejected
-/// with `NulByte` because OS argv strings cannot contain it.
+/// instead of being glued onto a neighbouring word. An unquoted LF or CRLF
+/// that separates another command is rejected the same way at the line-break
+/// position; leading/trailing blank lines and comment-only lines do not count
+/// as commands. NUL (U+0000) is rejected with `NulByte` because OS argv
+/// strings cannot contain it.
 ///
 /// CRLF counts as one line break so Windows command lines work; a lone CR is an
 /// ordinary character, exactly as in POSIX. `\` followed by LF or CRLF is a
@@ -76,7 +80,9 @@ pub fn split(input : String) -> Result[Array[String], SplitError] {
 /// Split like `split`, optionally honouring `#` comments.
 ///
 /// A `#` starts a comment only when it begins a word, exactly like a shell, so
-/// `a#b` stays a single word.
+/// `a#b` stays a single word. Comments and blank lines are skipped for the
+/// single-command boundary check: `a\n# note` is accepted with comments
+/// enabled, while `a\nb` is rejected as two commands.
 pub fn split_with(
   input : String,
   comments? : Bool,
@@ -97,22 +103,36 @@ pub fn split_with(
   let words : Array[String] = []
   let current = StringBuilder()
   let mut in_word = false
+  let mut seen_command = false
   let mut i = 0
   while i < len {
     let c = chars[i]
     // Only CRLF ends a line; a lone CR is an ordinary character in POSIX, so
-    // `a\rb` stays one word and `a\r\nb` becomes two.
+    // `a\rb` stays one word.
     let crlf = c == '\r' && i + 1 < len && chars[i + 1] == '\n'
     if c == ' ' || c == '\t' || c == '\n' || crlf {
       if in_word {
         words.push(current.to_string())
         current.reset()
         in_word = false
+        seen_command = true
       }
-      i = i + 1
+      let step = if crlf { 2 } else { 1 }
+      if (c == '\n' || crlf) &&
+        seen_command &&
+        has_more_command_tokens(chars, i + step, allow_comments) {
+        // An unquoted line break ends a simple command. Another non-blank,
+        // non-comment token after it starts a second command; report the line
+        // break rather than silently merging both command lines into one argv.
+        return Err({ kind: UnsupportedOperator, position: i, })
+      }
+      i = i + step
     } else if allow_comments && c == '#' && !in_word {
-      // Skip to the end of the line; the newline is handled as a blank.
-      while i < len && chars[i] != '\n' {
+      // Skip to the end of the line, stopping before a CRLF so the line-break
+      // position reported to callers is the CR itself.
+      while i < len &&
+            chars[i] != '\n' &&
+            !(chars[i] == '\r' && i + 1 < len && chars[i + 1] == '\n') {
         i = i + 1
       }
     } else if c == '\\' {
@@ -208,6 +228,38 @@ pub fn split_with(
     words.push(current.to_string())
   }
   Ok(words)
+}
+
+///|
+/// Whether any non-blank, non-comment token remains at or after `start`.
+///
+/// Used by the simple-command boundary check after an unquoted newline.
+/// Leading/trailing blank lines, CRLF blank lines and (when enabled)
+/// comment-only lines are ignored; every other character starts another
+/// command token.
+fn has_more_command_tokens(
+  chars : Array[Char],
+  start : Int32,
+  allow_comments : Bool,
+) -> Bool {
+  let len = chars.length()
+  let mut i = start
+  while i < len {
+    let c = chars[i]
+    if c == ' ' || c == '\t' || c == '\n' {
+      i = i + 1
+    } else if c == '\r' && i + 1 < len && chars[i + 1] == '\n' {
+      i = i + 2
+    } else if allow_comments && c == '#' {
+      // A comment starts at the beginning of a token after the line break.
+      while i < len && chars[i] != '\n' {
+        i = i + 1
+      }
+    } else {
+      return true
+    }
+  }
+  false
 }
 
 ///|
