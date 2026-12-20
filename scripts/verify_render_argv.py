@@ -505,6 +505,58 @@ def main(argv: list[str] | None = None) -> int:
                     native_values,
                 )
 
+        # 4a. PowerShell 7.3+ Windows-mode regression: `cmd.exe`, batch files
+        # and other targets on PowerShell's legacy-passing list must still
+        # receive exact argv. The library scopes Standard inside its generated
+        # scriptblock instead of relying on the ambient preference.
+        if os.name == "nt":
+            wrapper_values = [
+                "", "a b", 'a"b', "a|b", "a&&b", "tail\\", "a b\\", "x y",
+            ]
+            wrapper = os.path.join(work, "native-args.cmd")
+            with open(wrapper, "w", encoding="ascii", newline="\r\n") as handle:
+                handle.write(
+                    "@echo off\r\n"
+                    + subprocess.list2cmdline([sys.executable])
+                    + " "
+                    + subprocess.list2cmdline([dump])
+                    + " %*\r\n"
+                )
+            batch_line = render_with_cli(
+                "powershell", [wrapper, *wrapper_values], native=True
+            )
+            cmd_line = render_with_cli(
+                "powershell",
+                ["cmd.exe", "/d", "/s", "/c", wrapper, *wrapper_values],
+                native=True,
+            )
+            for label, ps_exe in powershells:
+                if not label.startswith("pwsh"):
+                    continue
+                for mode_label, preference in native_argument_modes(ps_exe):
+                    completed = run_ps(
+                        ps_exe,
+                        batch_line + "\n",
+                        os.environ.copy(),
+                        native_passing=preference,
+                    )
+                    check_json_stdout(
+                        f"render powershell native .cmd via {label} [{mode_label}]",
+                        completed,
+                        wrapper_values,
+                    )
+                    completed = run_ps(
+                        ps_exe,
+                        cmd_line + "\n",
+                        os.environ.copy(),
+                        native_passing=preference,
+                    )
+                    check_json_stdout(
+                        f"render powershell native cmd.exe via {label} [{mode_label}]",
+                        completed,
+                        wrapper_values,
+                    )
+
         # 4b. Checked CLI rendering rejects known injection boundaries.
         if os.name == "nt":
             ctrlz_payload = " A\x1aecho PWNED"
@@ -656,14 +708,6 @@ def main(argv: list[str] | None = None) -> int:
                 rendered = render_with_cli("posix", [program, "ARG"])
                 expected = f"PROGRAM_RESERVED:{program}:ARG"
                 for shell in posix_shells:
-                    shell_name = os.path.splitext(
-                        os.path.basename(shell).lower()
-                    )[0]
-                    if program == "time" and shell_name == "mksh":
-                        # mksh keeps its `time` builtin active even when the
-                        # program word is quoted; this is the documented
-                        # builtin-precedence boundary, not a quoting failure.
-                        continue
                     env = shell_environment(shell, posix_shells)
                     env["PATH"] = fake_bin + os.pathsep + env.get("PATH", "")
                     completed = run_posix(shell, rendered, env, work)

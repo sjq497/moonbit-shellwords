@@ -8,6 +8,8 @@ package "sjq497/shellwords/cmd/main"
 // Types and methods
 type CliResult
 
+type EnvSnapshot
+
 type Flags
 
 type Parsed

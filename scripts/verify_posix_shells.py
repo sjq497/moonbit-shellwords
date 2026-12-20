@@ -22,18 +22,48 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from verify_against_shell import CORPUS, quote_with_cli  # noqa: E402
+from verify_against_shell import CORPUS, is_wsl_launcher, quote_with_cli  # noqa: E402
 
 SHELL_NAMES = ["bash", "dash", "zsh", "ksh", "mksh", "sh"]
 
 
-def is_wsl_launcher(path: str) -> bool:
-    """Return True for the Windows WSL `bash.exe` shim (not a POSIX runtime)."""
-    normalized = os.path.normcase(os.path.abspath(path))
-    return (
-        normalized.endswith(os.path.join("system32", "bash.exe"))
-        or normalized.endswith(os.path.join("windowsapps", "bash.exe"))
-    )
+def msys2_roots() -> list[str]:
+    """Discover MSYS2 roots beyond ``MSYS2_ROOT``.
+
+    The verifier is often started with the MSYS2 Python
+    (``D:\\msys2\\ucrt64\\bin\\python.exe``) or from a shell that exports
+    ``MSYSTEM_PREFIX``. Inferring the root from those locations keeps zsh,
+    ksh and mksh in the matrix without requiring manual environment setup.
+    """
+    roots: list[str] = []
+
+    def add(path: str) -> None:
+        if not path:
+            return
+        root = os.path.normpath(path)
+        if os.path.isdir(os.path.join(root, "usr", "bin")) and root not in roots:
+            roots.append(root)
+
+    override = os.environ.get("MSYS2_ROOT")
+    if override:
+        add(override)
+    for candidate in (sys.base_prefix, sys.prefix):
+        # ...\ucrt64 (or mingw64/clang64/msys) -> parent is the MSYS2 root.
+        add(os.path.dirname(os.path.normpath(candidate)))
+        add(candidate)
+    msystem_prefix = os.environ.get("MSYSTEM_PREFIX")
+    if msystem_prefix:
+        add(os.path.dirname(os.path.normpath(msystem_prefix)))
+    program_files = os.environ.get("ProgramFiles", r"C:\Program Files")
+    for candidate in (
+        r"C:\msys64",
+        r"C:\msys2",
+        r"D:\msys64",
+        r"D:\msys2",
+        os.path.join(program_files, "Git"),
+    ):
+        add(candidate)
+    return roots
 
 
 def candidate_shells() -> list[str]:
@@ -46,13 +76,12 @@ def candidate_shells() -> list[str]:
         # PATH can be the WSL launcher, which cannot open a Windows temp path.
         program_files = os.environ.get("ProgramFiles", r"C:\Program Files")
         roots: list[str] = []
-        msys_root = os.environ.get("MSYS2_ROOT")
-        if msys_root:
-            roots.append(os.path.join(msys_root, "usr", "bin"))
+        for root in msys2_roots():
+            roots.append(os.path.join(root, "usr", "bin"))
+            roots.append(os.path.join(root, "bin"))
         roots += [
             os.path.join(program_files, "Git", "bin"),
             os.path.join(program_files, "Git", "usr", "bin"),
-            r"C:\msys64\usr\bin",
             r"C:\cygwin64\bin",
         ]
         for root in roots:
@@ -105,6 +134,23 @@ def shell_version(shell: str) -> str:
     except (OSError, subprocess.TimeoutExpired):
         return "unknown"
     if completed.returncode != 0:
+        # ksh/mksh do not implement `--version`; ask the shell for its own
+        # version variable instead of reporting a generic failure.
+        try:
+            fallback = subprocess.run(
+                [
+                    shell,
+                    "-c",
+                    'printf "%s" "${KSH_VERSION:-${.sh.version:-unknown}}"',
+                ],
+                capture_output=True,
+                timeout=20,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return f"{base} (version unknown)"
+        fallback_text = fallback.stdout.decode("utf-8", "replace").strip()
+        if fallback.returncode == 0 and fallback_text and fallback_text != "unknown":
+            return f"{base}: {fallback_text.splitlines()[0]}"
         return f"{base} (version unknown)"
     text = (completed.stdout or completed.stderr).decode("utf-8", "replace")
     return text.strip().splitlines()[0] if text.strip() else "unknown"

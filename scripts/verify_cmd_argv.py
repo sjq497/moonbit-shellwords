@@ -37,11 +37,22 @@ print(json.dumps(sys.argv[1:]))
 """
 
 # Documented boundaries of the cmd.exe command line, not bugs in `quote_cmd`.
-# Each entry must still be listed here only while it really cannot roundtrip;
-# the script complains when a listed case starts passing.
+# Each entry names the exact observed lossy result that is allowed; any other
+# mismatch is a failure, so corrupting a whitelisted case cannot hide behind a
+# blanket "documented limitation" skip. The script complains when a listed case
+# starts round-tripping unchanged.
 KNOWN_LIMITATIONS = {
-    "line\nbreak": "cmd.exe ends the line at CR/LF even inside double quotes",
-    "%PATH%": "cmd.exe expands %VAR% even inside double quotes",
+    "line\nbreak": (
+        "cmd.exe ends the command line at LF even inside double quotes",
+        lambda value, actual: actual == [value.split("\n", 1)[0]],
+    ),
+    "%PATH%": (
+        "cmd.exe expands %VAR% even inside double quotes",
+        # Expansion happens before cmd's final token split, so the expanded
+        # PATH is handed to the target as multiple whitespace-separated argv
+        # entries rather than one literal value.
+        lambda value, actual: actual == os.path.expandvars(value).split(),
+    ),
 }
 
 # Extra arguments used to catch cross-argument quote-state corruption. Both
@@ -111,14 +122,22 @@ def main() -> int:
         for index, value in enumerate(CORPUS):
             actual = cmd_roundtrip([quoted[index]], dump_script)
             if value in KNOWN_LIMITATIONS:
+                reason, matches_expected_failure = KNOWN_LIMITATIONS[value]
                 if actual == [value]:
                     stale += 1
                     print(
                         f"STALE LIMITATION {value!r} roundtrips now; "
                         "drop it from KNOWN_LIMITATIONS"
                     )
-                else:
+                elif matches_expected_failure(value, actual):
                     skipped += 1
+                else:
+                    failures += 1
+                    print(
+                        f"CMD LIMITATION MISMATCH {value!r}: quoted "
+                        f"{quoted[index]!r} -> {actual!r}; expected the documented "
+                        f"lossy result ({reason})"
+                    )
                 continue
             if actual != [value]:
                 failures += 1

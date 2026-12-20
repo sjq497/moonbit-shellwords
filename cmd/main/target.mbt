@@ -67,43 +67,6 @@ fn supported_target_selectors() -> String {
   names.join(", ")
 }
 
-// ---------------------------------------------------------------------------
-// Environment-based profile detection
-// ---------------------------------------------------------------------------
-
-///|
-/// Read an environment variable from a normalized (uppercase-key) map, also
-/// accepting mixed-case maps (for example `OS` vs `ComSpec`) so tests and
-/// callers do not depend on key casing. Empty and whitespace-only values are
-/// treated as unset.
-fn env_value(env : Map[String, String], key : String) -> String? {
-  let upper = key.to_upper()
-  let raw = match env.get(upper) {
-    Some(value) => Some(value)
-    None => {
-      let mut found : String? = None
-      for candidate, value in env {
-        if candidate.to_upper() == upper {
-          found = Some(value)
-          break
-        }
-      }
-      found
-    }
-  }
-  match raw {
-    Some(value) => {
-      let trimmed = value.trim().to_owned()
-      if trimmed == "" {
-        None
-      } else {
-        Some(trimmed)
-      }
-    }
-    None => None
-  }
-}
-
 ///|
 /// Case-insensitive substring test used by environment heuristics.
 fn contains_case_insensitive(text : String, needle : String) -> Bool {
@@ -111,160 +74,67 @@ fn contains_case_insensitive(text : String, needle : String) -> Bool {
 }
 
 ///|
-/// Whether the environment describes Windows.
-fn is_windows_env(env : Map[String, String]) -> Bool {
-  match env_value(env, "OS") {
-    Some(value) => value.to_lower() == "windows_nt"
-    None => env_value(env, "SYSTEMROOT") is Some(_)
-  }
-}
-
-///|
 /// Best-effort profile detection from environment variables.
 ///
-/// This is intentionally only used for `--shell auto`: inherited variables can
-/// be stale or conflicting when shells are nested (for example a cmd.exe
-/// launched from PowerShell inherits `PSModulePath`, and Git Bash launched
-/// from cmd inherits `PROMPT`), so callers that need certainty should pass an
-/// explicit `--shell` target.
+/// Auto detection is deliberately **fail-closed** and only recognizes a
+/// PowerShell family when `PSModulePath` positively names PowerShell and no
+/// live-shell marker can have been inherited from a different shell:
 ///
-/// Contradictory signals return `None` (fail closed) instead of guessing:
-/// * `MSYSTEM` (Git Bash/MSYS2) together with `PROMPT` or any non-empty
-///   `PSModulePath` (including custom module directories). A PowerShell 5.1
-///   launched from Git Bash keeps `MSYSTEM` and `SHELL`; with the standard
-///   WindowsPowerShell module path it is otherwise indistinguishable from Git
-///   Bash itself, so both cases fail closed;
-/// * a POSIX `SHELL` together with Windows shell markers (`PROMPT`, or
-///   `COMSPEC`/`OS=Windows_NT`), unless `MSYSTEM` marks an MSYS/Git Bash child;
-/// * `PROMPT` together with any non-empty `PSModulePath`. This includes the
-///   machine-wide WindowsPowerShell `PSModulePath` present on a standard
-///   Windows installation: a clean `cmd.exe` and a Windows PowerShell 5.1
-///   launched from cmd have identical environment signals, so neither dialect
-///   is safe to guess;
-/// * on POSIX, a non-pwsh `SHELL` together with any non-empty `PSModulePath`.
+/// * `PROMPT` (even a whitespace-only prompt) marks a cmd.exe environment;
+///   PowerShell launched from cmd inherits it, so it is ambiguous.
+/// * `MSYSTEM` and `SHLVL` mark POSIX/MSYS shells; PowerShell launched from
+///   Git Bash/MSYS2 or a bare `usr/bin/bash.exe` inherits them.
+/// * `SHELL` is inherited by PowerShell on POSIX; only a value that itself
+///   names pwsh agrees with the PowerShell module path.
+/// * Empty, whitespace-only or unrecognised `PSModulePath` values are not
+///   evidence of PowerShell. A PowerShell session that clears `PSModulePath`
+///   therefore fails closed instead of being mistaken for cmd.exe or POSIX.
 ///
-/// For a single unambiguous environment, the detection order is: MSYS/Git
-/// Bash (`MSYSTEM` without `PROMPT` or any non-empty `PSModulePath`),
-/// PowerShell 5.1's
-/// WindowsPowerShell-only module path (no `PROMPT`), Windows `PROMPT` without
-/// any PowerShell module path for cmd.exe, PowerShell 7 module paths, then
-/// POSIX `SHELL`. `--shell auto` is best-effort; nested shells and standard
-/// Windows cmd sessions should pass an explicit `--shell` or set
-/// `SHELLWORDS_SHELL`.
-fn detect_profile_from_env(env : Map[String, String]) -> @lib.ShellProfile? {
-  let has_msystem = env_value(env, "MSYSTEM") is Some(_)
-  let has_prompt = env_value(env, "PROMPT") is Some(_)
-  let has_comspec = env_value(env, "COMSPEC") is Some(_)
-  let has_shell = env_value(env, "SHELL") is Some(_)
-  let module_path = env_value(env, "PSModulePath")
-  let module_has_pwsh7 = match module_path {
-    Some(value) =>
-      contains_case_insensitive(value, "program files\\powershell\\") ||
-      contains_case_insensitive(value, "microsoft.powershell") ||
-      contains_case_insensitive(value, "/powershell/7")
-    None => false
+/// Cmd.exe, Git Bash, MSYS2 and POSIX shells are intentionally **not**
+/// inferred from inherited variables: a child PowerShell can inherit every
+/// one of their markers while clearing its own. Callers in those terminals
+/// must pass `--shell <target>` or set `SHELLWORDS_SHELL`.
+fn detect_profile_from_env(env : EnvSnapshot) -> @lib.ShellProfile? {
+  let module_path = match env.get_trimmed_nonempty("PSModulePath") {
+    Some(value) => value
+    None => return None
   }
-  let module_has_windows_powershell = match module_path {
-    Some(value) => contains_case_insensitive(value, "windowspowershell")
-    None => false
-  }
-  let module_has_powershell = match module_path {
-    Some(value) => contains_case_insensitive(value, "powershell")
-    None => false
-  }
-  let windows = is_windows_env(env)
-  // A POSIX SHELL plus Windows shell markers is ambiguous (for example cmd
-  // launched from Git Bash, PowerShell launched from bash/zsh on Windows, or
-  // Git Bash launched from cmd). PROMPT and MSYSTEM are both live markers set
-  // by cmd/bash, so any cross-product of them is a mixed environment and must
-  // fail closed instead of guessing a quoting dialect.
-  if has_msystem && has_prompt {
+  if env.has_key("PROMPT") ||
+    env.get_trimmed_nonempty("MSYSTEM") is Some(_) ||
+    env.get_trimmed_nonempty("SHLVL") is Some(_) {
     return None
   }
-  if has_msystem && module_path is Some(_) {
-    // A PowerShell child launched from Git Bash inherits MSYSTEM and SHELL.
-    // Any non-empty PSModulePath (WindowsPowerShell, pwsh 7 or a custom
-    // module directory) makes the environment ambiguous, including the
-    // machine-wide baseline present on standard Windows installations, so
-    // fail closed without trying to classify the path text.
-    return None
-  }
-  if has_shell && !has_msystem && (has_prompt || (windows && has_comspec)) {
-    return None
-  }
-  if !windows && has_shell && module_path is Some(_) {
-    // On POSIX, SHELL plus a PowerShell module path means either bash/zsh
-    // launched from pwsh or pwsh launched from bash/zsh; fail closed unless the
-    // SHELL itself names pwsh (then both signals agree on PowerShell 7).
-    match env_value(env, "SHELL") {
-      Some(shell_path) =>
-        match @lib.ShellProfile::parse(shell_path) {
-          Some(@lib.ShellProfile::Pwsh7) => ()
-          _ => return None
-        }
-      None => return None
-    }
-  }
-  if has_prompt && module_path is Some(_) {
-    // cmd.exe exports PROMPT and inherits PSModulePath from its parent; a cmd
-    // launched from pwsh/PowerShell 5.1 and a PowerShell launched from cmd
-    // produce the same signals (even a custom PSModulePath only known to the
-    // child PowerShell). Standard Windows also sets a machine-wide
-    // WindowsPowerShell PSModulePath, so a clean cmd.exe has the same signals
-    // as a PowerShell 5.1 launched from cmd. None of these can be distinguished
-    // safely, so any PROMPT + PSModulePath fails closed.
-    return None
-  }
-  if has_msystem {
-    let msystem = match env_value(env, "MSYSTEM") {
-      Some(value) => value.to_lower()
-      None => ""
-    }
-    if msystem.has_prefix("mingw") {
-      return Some(@lib.ShellProfile::GitBash)
-    }
-    if msystem == "msys" ||
-      msystem.has_prefix("ucrt") ||
-      msystem.has_prefix("clang") {
-      return Some(@lib.ShellProfile::Msys2)
-    }
-    return Some(@lib.ShellProfile::GitBash)
-  }
-  if windows &&
-    module_has_windows_powershell &&
-    !module_has_pwsh7 &&
-    !has_prompt &&
-    !has_shell {
-    // Windows PowerShell 5.1 sets only the WindowsPowerShell module path and
-    // does not export PROMPT (launched from Explorer or a clean parent);
-    // cmd.exe exports PROMPT, and that conflicting case already failed closed.
-    return Some(@lib.ShellProfile::PowerShell5)
-  }
-  if windows && has_prompt && module_path is None {
-    // PROMPT is cmd.exe's own live marker. Any non-empty PSModulePath with
-    // PROMPT was rejected above as ambiguous, even when the path text does not
-    // contain "powershell" (for example a custom module directory).
-    return Some(@lib.ShellProfile::Cmd)
-  }
-  if has_comspec && !has_shell && !has_msystem && module_path is None && windows {
-    // A Windows console with COMSPEC and no POSIX/PowerShell module signal is
-    // cmd. pwsh and PowerShell 5.1 inherit COMSPEC too, so this fallback must
-    // not fire when a PowerShell module path is present.
-    return Some(@lib.ShellProfile::Cmd)
-  }
-  if module_has_pwsh7 {
-    return Some(@lib.ShellProfile::Pwsh7)
-  }
-  if !windows && module_has_powershell {
-    return Some(@lib.ShellProfile::Pwsh7)
-  }
-  match env_value(env, "SHELL") {
+  match env.get_trimmed_nonempty("SHELL") {
     Some(shell_path) =>
       match @lib.ShellProfile::parse(shell_path) {
-        Some(profile) => Some(profile)
-        None => None
+        Some(@lib.ShellProfile::Pwsh7) => ()
+        _ => return None
       }
-    None => None
+    None => ()
+  }
+  let module_has_pwsh7 = contains_case_insensitive(
+      module_path, "program files\\powershell\\",
+    ) ||
+    contains_case_insensitive(module_path, "microsoft.powershell") ||
+    contains_case_insensitive(module_path, "/powershell/7")
+  let module_has_windows_powershell = contains_case_insensitive(
+    module_path, "windowspowershell",
+  )
+  let module_has_powershell = contains_case_insensitive(
+    module_path, "powershell",
+  )
+  if env.windows {
+    if module_has_pwsh7 {
+      Some(@lib.ShellProfile::Pwsh7)
+    } else if module_has_windows_powershell {
+      Some(@lib.ShellProfile::PowerShell5)
+    } else {
+      None
+    }
+  } else if module_has_powershell {
+    Some(@lib.ShellProfile::Pwsh7)
+  } else {
+    None
   }
 }
 
@@ -274,12 +144,12 @@ fn unknown_shell_error(selector : String) -> String {
 }
 
 ///|
-fn auto_detect_target(env : Map[String, String]) -> Result[Target, String] {
+fn auto_detect_target(env : EnvSnapshot) -> Result[Target, String] {
   match detect_profile_from_env(env) {
     Some(profile) => Ok(Target::from_profile(profile))
     None =>
       Err(
-        "cannot detect the current shell from the environment; pass --shell <target> or set SHELLWORDS_SHELL",
+        "cannot detect the current shell from the environment (auto only recognizes a clean PowerShell environment via PSModulePath); pass --shell <target> or set SHELLWORDS_SHELL",
       )
   }
 }
@@ -288,7 +158,7 @@ fn auto_detect_target(env : Map[String, String]) -> Result[Target, String] {
 /// Resolve one selector string (`auto`, profile, family alias or path).
 fn resolve_selector_text(
   selector : String,
-  env : Map[String, String],
+  env : EnvSnapshot,
 ) -> Result[Target, String] {
   let trimmed = selector.trim().to_owned()
   if trimmed == "" {
@@ -313,12 +183,12 @@ fn resolve_selector_text(
 /// or PowerShell is not safe.
 fn resolve_target(
   selector : String?,
-  env : Map[String, String],
+  env : EnvSnapshot,
 ) -> Result[Target, String] {
   let chosen = match selector {
     Some(value) => value
     None =>
-      match env_value(env, "SHELLWORDS_SHELL") {
+      match env.get_trimmed_nonempty("SHELLWORDS_SHELL") {
         Some(value) => value
         None =>
           return Err(
@@ -335,7 +205,7 @@ fn resolve_target(
 fn resolve_command_target(
   command : String,
   flags : Flags,
-  env : Map[String, String],
+  env : EnvSnapshot,
 ) -> Result[Target?, String] {
   match command {
     "split" => Ok(None)

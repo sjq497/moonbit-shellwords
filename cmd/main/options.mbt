@@ -20,10 +20,12 @@ fn build_usage() -> String {
     "  " + supported_target_selectors(),
     "",
     "`quote`, `join` and `render` need an explicit target: pass --shell, set",
-    "SHELLWORDS_SHELL, or use --shell auto for best-effort environment detection.",
-    "`--shell auto` fails closed (exit 1) when inherited variables conflict, for",
-    "example cmd.exe launched from PowerShell, or when standard Windows sets a",
-    "machine-wide PSModulePath alongside PROMPT. `--all` shows the three quoting",
+    "SHELLWORDS_SHELL, or use --shell auto. `--shell auto` is deliberately",
+    "fail-closed: it only recognizes a clean PowerShell environment whose",
+    "PSModulePath names PowerShell and carries no inherited PROMPT, MSYSTEM,",
+    "SHLVL or conflicting SHELL marker. It never guesses cmd.exe, Git Bash,",
+    "MSYS2 or POSIX shells from inherited variables; pass --shell or set",
+    "SHELLWORDS_SHELL for those terminals. `--all` shows the three quoting",
     "families and cannot be combined with --shell. `quote` rejects NUL everywhere",
     "and cmd CR/LF (also in --all) like join/render.",
     "`render` prints one command line; `--native` requires a PowerShell target,",
@@ -151,20 +153,24 @@ fn parse_flags(rest : Array[String]) -> Result[Parsed, String] {
       if i + 1 >= rest.length() || looks_like_option(rest[i + 1]) {
         return Err("--shell needs a value")
       }
-      let value = rest[i + 1]
-      if !is_valid_shell_selector(value) {
-        return Err("unknown shell: " + value)
-      }
-      shell = Some(value)
-      i = i + 2
-    } else if option_suffix(token, "--shell=") is Some(value) {
-      if value.trim() == "" {
+      let value = rest[i + 1].trim().to_owned()
+      if value == "" {
         return Err("--shell needs a value")
       }
       if !is_valid_shell_selector(value) {
         return Err("unknown shell: " + value)
       }
       shell = Some(value)
+      i = i + 2
+    } else if option_suffix(token, "--shell=") is Some(value) {
+      let trimmed = value.trim().to_owned()
+      if trimmed == "" {
+        return Err("--shell needs a value")
+      }
+      if !is_valid_shell_selector(trimmed) {
+        return Err("unknown shell: " + trimmed)
+      }
+      shell = Some(trimmed)
       i = i + 1
     } else if token == "--comments" || token == "-c" {
       comments = true

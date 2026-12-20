@@ -324,7 +324,8 @@ pub fn Shell::quote(self : Shell, value : String) -> String {
 /// Join an argv vector (program first) into a shell command line for `self`.
 ///
 /// The first element is rendered for command position (reserved words,
-/// assignment-shaped words, cmd syntax words and PowerShell call operator),
+/// assignment-shaped words, zsh precommand names `-`/`noglob` which gain a
+/// leading `command` word, cmd syntax words and PowerShell call operator),
 /// and the remaining elements use `quote`. An empty argv renders as an empty
 /// string. For `Cmd`, CR/LF in any element returns a harmless `rem` line
 /// (fail-closed); use `try_join` for a structured `CmdLineBreak` error. This

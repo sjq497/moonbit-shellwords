@@ -131,8 +131,12 @@ pub fn quote_posix_always(value : String) -> String {
 /// Escape `value` so that it can be embedded between double quotes in a POSIX
 /// shell line, e.g. `echo "..."`.
 ///
-/// Only `\`, `"`, `$` and `` ` `` are special inside double quotes, everything
-/// else is preserved verbatim.
+/// `\`, `"`, `$` and `` ` `` are backslash-escaped. `!` is emitted as a
+/// quote-spliced single-quoted literal (`"'!'"`) because interactive bash and
+/// zsh perform history expansion on `!` inside double quotes and backslashes
+/// do not reliably suppress it across both shells. The returned fragment
+/// therefore assumes the caller keeps the surrounding double quotes, which is
+/// the documented contract of this helper.
 pub fn escape_posix_double_quoted(value : String) -> String {
   let buf = StringBuilder()
   for c in value {
@@ -141,6 +145,7 @@ pub fn escape_posix_double_quoted(value : String) -> String {
         buf.write_char('\\')
         buf.write_char(c)
       }
+      '!' => buf.write_string("\"'!'\"")
       _ => buf.write_char(c)
     }
   }

@@ -22,7 +22,7 @@ test "split: unquoted line breaks cannot merge two commands" {
     let err = @shellwords.split(input).unwrap_err()
     assert_eq(err.kind, @shellwords.UnsupportedOperator)
     assert_eq(err.position, 6)
-    assert_eq(err.describe(), "unsupported shell operator at character 6")
+    assert_eq(err.describe(), "unsupported shell operator at offset 6")
   }
   // Blank lines, trailing comments and comment-only lines are not commands.
   assert_eq(@shellwords.split("echo a\n\n  \n").unwrap(), ["echo", "a"])
@@ -120,7 +120,7 @@ test "split: unquoted shell operators are rejected" {
     let err = @shellwords.split("a" + op + "b").unwrap_err()
     assert_eq(err.kind, @shellwords.UnsupportedOperator)
     assert_eq(err.position, 1)
-    assert_eq(err.describe(), "unsupported shell operator at character 1")
+    assert_eq(err.describe(), "unsupported shell operator at offset 1")
   }
   // Quoted or escaped operators remain ordinary word characters.
   assert_eq(@shellwords.split("'a;b' \"c|d\"").unwrap(), ["a;b", "c|d"])
@@ -194,7 +194,7 @@ test "split: NUL bytes are rejected" {
   let plain = @shellwords.split("a\u{0}b").unwrap_err()
   assert_eq(plain.kind, @shellwords.NulByte)
   assert_eq(plain.position, 1)
-  assert_eq(plain.describe(), "NUL byte at character 1")
+  assert_eq(plain.describe(), "NUL byte at offset 1")
   let quoted = @shellwords.split("'a\u{0}b'").unwrap_err()
   assert_eq(quoted.kind, @shellwords.NulByte)
   assert_eq(quoted.position, 2)
@@ -202,14 +202,45 @@ test "split: NUL bytes are rejected" {
 }
 
 ///|
+test "split: error positions are UTF-16 code-unit offsets" {
+  // A non-BMP character is one MoonBit Char in `to_array()` but two UTF-16
+  // code units in `String::length`; positions must match the String API so
+  // callers can slice the original input directly.
+  let sushi_quote = "🍣'"
+  assert_eq(sushi_quote.length(), 3)
+  let unterminated = @shellwords.split(sushi_quote).unwrap_err()
+  assert_eq(unterminated.kind, @shellwords.UnterminatedSingleQuote)
+  assert_eq(unterminated.position, 2)
+  assert_eq(unterminated.describe(), "unterminated single quote at offset 2")
+  assert_eq(sushi_quote[0:unterminated.position].to_owned(), "🍣")
+
+  let nul = @shellwords.split("🍣\u{0}b").unwrap_err()
+  assert_eq(nul.kind, @shellwords.NulByte)
+  assert_eq(nul.position, 2)
+
+  let operator = @shellwords.split("🍣 a;b").unwrap_err()
+  assert_eq(operator.kind, @shellwords.UnsupportedOperator)
+  assert_eq(operator.position, 4)
+  assert_eq("🍣 a;b"[0:operator.position].to_owned(), "🍣 a")
+
+  let escape = @shellwords.split("🍣\\").unwrap_err()
+  assert_eq(escape.kind, @shellwords.TrailingEscape)
+  assert_eq(escape.position, 2)
+
+  let double = @shellwords.split("🍣\"ab").unwrap_err()
+  assert_eq(double.kind, @shellwords.UnterminatedDoubleQuote)
+  assert_eq(double.position, 2)
+}
+
+///|
 test "split: error descriptions" {
   assert_eq(
     @shellwords.split("ab'cd").unwrap_err().describe(),
-    "unterminated single quote at character 2",
+    "unterminated single quote at offset 2",
   )
   assert_eq(
     @shellwords.split("abc\\").unwrap_err().describe(),
-    "trailing backslash at character 3",
+    "trailing backslash at offset 3",
   )
 }
 
@@ -241,10 +272,10 @@ test "split: split_with without the optional label" {
 test "split: every error kind has a description" {
   assert_eq(
     @shellwords.split("ab\"cd").unwrap_err().describe(),
-    "unterminated double quote at character 2",
+    "unterminated double quote at offset 2",
   )
   assert_eq(
     @shellwords.split("'ab").unwrap_err().describe(),
-    "unterminated single quote at character 0",
+    "unterminated single quote at offset 0",
   )
 }

@@ -52,8 +52,8 @@ pub(all) enum RenderError {
   /// a command separator even inside double quotes.
   CmdLineBreak
   /// The input belongs to a documented PowerShell native-argument platform
-  /// boundary (`%VAR%`, CR/LF and other PowerShell line terminators, VT/FF,
-  /// U+2018..U+201E or a literal `--%`).
+  /// boundary (any `%` character, CR/LF and other PowerShell line terminators,
+  /// VT/FF, U+2018..U+201E smart quotes, or a literal `--%`).
   PowerShellNativeUnsupported
   /// The requested [`RenderMode`] does not apply to the selected shell family.
   UnsupportedMode(RenderMode, Shell)
@@ -168,6 +168,34 @@ fn contains_powershell_native_line_break(value : String) -> Bool {
       code == 0x85 ||
       code == 0x2028 ||
       code == 0x2029 {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Whether `c` is a non-ASCII Unicode space separator that PowerShell's
+/// legacy stop-parsing tokenizer treats as whitespace (and trims/splits)
+/// even though MSVCRT/`quote_create_process` does not need to quote it.
+fn is_powershell_unicode_space(c : Char) -> Bool {
+  let code = c.to_int()
+  code == 0x00A0 ||
+  code == 0x1680 ||
+  (code >= 0x2000 && code <= 0x200A) ||
+  code == 0x202F ||
+  code == 0x205F ||
+  code == 0x3000
+}
+
+///|
+/// Whether `value` contains a non-ASCII Unicode space separator. In the
+/// legacy stop-parsing branch such an argument must be double-quoted so the
+/// PowerShell tokenizer does not trim/split it before the native program sees
+/// the command line.
+fn contains_powershell_unicode_space(value : String) -> Bool {
+  for c in value {
+    if is_powershell_unicode_space(c) {
       return true
     }
   }
@@ -411,6 +439,18 @@ fn render_argv(shell : Shell, args : Array[String]) -> String {
 }
 
 ///|
+/// PowerShell redirection suffix for `path`: `>` normally, or `Out-File
+/// -LiteralPath` when the path contains provider wildcard characters.
+fn powershell_redirect_suffix(path : String) -> String {
+  let quoted_path = quote_powershell(path)
+  if has_powershell_wildcard(path) {
+    " | Out-File -LiteralPath " + quoted_path
+  } else {
+    " > " + quoted_path
+  }
+}
+
+///|
 /// Append an output redirection for `path`.
 ///
 /// PowerShell resolves `>` targets as provider wildcard patterns even when the
@@ -425,15 +465,9 @@ fn append_output_redirect(
     (contains_cmd_line_break(path) || command == cmd_line_break_rem) {
     return cmd_line_break_rem
   }
-  let quoted_path = shell.quote(path)
   match shell {
-    PowerShell =>
-      if has_powershell_wildcard(path) {
-        "\{command} | Out-File -LiteralPath \{quoted_path}"
-      } else {
-        "\{command} > \{quoted_path}"
-      }
-    _ => "\{command} > \{quoted_path}"
+    PowerShell => command + powershell_redirect_suffix(path)
+    _ => "\{command} > \{shell.quote(path)}"
   }
 }
 
@@ -476,59 +510,80 @@ fn quote_powershell_legacy_operator_arg(value : String) -> String {
 
 ///|
 /// Render a native-executable invocation for PowerShell, compensating for
-/// the two native argument-marshaling layers.
+/// the native argument-marshaling layers across Windows PowerShell 5.1,
+/// PowerShell 7.0-7.2 and PowerShell 7.3+.
 ///
-/// Windows PowerShell 5.1 / PowerShell 7 `Legacy` drops empty arguments and
-/// mishandles quotes, so that branch uses stop-parsing mode with CRT-encoded
-/// arguments. PowerShell 7.3+ `Windows`/`Standard` uses single-quoted literals.
-/// Arguments containing `|` or the PowerShell 7 pipeline-chain operator `&&`
-/// use a PowerShell-aware double-quoted legacy encoding so they stay literal.
+/// PowerShell 7.3+ is handled by single-quoted literals inside a child scope
+/// that locally selects `$PSNativeCommandArgumentPassing = 'Standard'`. This
+/// is required even when the ambient preference is `Windows` (the default on
+/// Windows) or `Legacy`: `Windows` mode still uses the historical lossy
+/// argument passer for `cmd.exe`, `cscript.exe`, `find.exe`, `sqlcmd.exe`,
+/// `wscript.exe` and `.bat`/`.cmd`/`.js`/`.wsf`/`.vbs` targets, while
+/// `Legacy` drops empty arguments and mishandles quotes everywhere. The
+/// assignment is scoped to the generated `& { ... }` block, so the caller's
+/// preference is restored when the command finishes.
 ///
-/// Platform limitations that no single command line can remove: `%VAR%`
-/// expands in the legacy stop-parsing branch; a literal argument equal to
-/// `--%` is consumed by PowerShell's native command processor in PowerShell 7;
-/// CR/LF, VT/FF and the NEL/LS/PS line separators hit the legacy line parser
-/// (the unchecked renderer falls back to language-level single-quoted literals
-/// for them, and the checked API rejects them); and U+2018..U+201E are quote
-/// delimiters to PowerShell, so arguments containing them fall back to
-/// language-level single-quoted literals (exact on PS7, safe but subject to
-/// legacy marshaling limits on PS5.1). For exact raw Windows command lines use
+/// Windows PowerShell 5.1 and PowerShell 7.0-7.2 use stop-parsing mode with
+/// CRT-encoded arguments. Arguments containing `|` or the PowerShell 7
+/// pipeline-chain operator `&&` use a PowerShell-aware double-quoted legacy
+/// encoding so they stay literal; arguments containing non-ASCII Unicode space
+/// separators are double-quoted so the legacy tokenizer cannot trim/split
+/// them. Platform limits that no single command line can remove: in the legacy
+/// stop-parsing branch `%VAR%` expands, and in PowerShell 7 a literal argument
+/// equal to `--%` is consumed by the native command processor. For smart
+/// quotes or line separators (CR/LF, VT/FF, NEL/LS/PS), the legacy branch
+/// falls back to safe language-level single-quoted literals (exact on
+/// PowerShell 7.3+, subject to legacy marshaling limits on PS5.1/7.0-7.2); the
+/// checked API rejects those inputs as outside the cross-version native
+/// portability boundary. For exact raw Windows command lines use
 /// `render_create_process` with a raw process API such as
 /// `Start-Process -ArgumentList` or `ProcessStartInfo.Arguments`.
+///
+/// PowerShell pipeline input is forwarded through `$input` when
+/// `$MyInvocation.ExpectingInput` is true, while OS-level stdin (no pipeline
+/// input) is left untouched. Because that forwarding crosses PowerShell's
+/// object pipeline, PowerShell 7.4+ native-to-native raw byte piping is
+/// decoded/re-encoded (CRLF and invalid UTF-8 normalization) in either
+/// direction when a wrapped invocation (args > 0) is involved; use
+/// `render(Shell::PowerShell)` or `render_create_process` for byte-exact
+/// native-to-native pipelines. PowerShell resets `$?` when a scriptblock is
+/// invoked with `&`, so callers should check `$LASTEXITCODE` for native exit
+/// status. Output redirection is placed on the inner native invocation so
+/// PowerShell 7.4+ raw byte redirection is not normalized by the outer
+/// scriptblock.
 fn render_powershell_native_command(
   program : String,
   args : Array[String],
+  redirect? : String,
 ) -> String {
   let program_literal = quote_powershell_always(program)
   if args.length() == 0 {
-    return "& \{program_literal}"
+    let base = "& \{program_literal}"
+    return match redirect {
+      Some(path) => append_output_redirect(base, PowerShell, path)
+      None => base
+    }
   }
-  if contains_powershell_smart_quote(program) ||
-    contains_powershell_native_line_break(program) {
-    // The program name is data too: a smart quote or a legacy line separator
-    // in the program would be embedded in the stop-parsing
-    // `Invoke-Expression '<raw_cmd>'` branch. Use the safe language-level
-    // single-quoted invocation instead; the checked API rejects these inputs.
-    return render_command_parts(PowerShell, program, args)
+  let redirect_suffix = match redirect {
+    Some(path) => powershell_redirect_suffix(path)
+    None => ""
   }
   let mut has_legacy_operator = false
-  let mut has_missing_legacy = false
+  let mut legacy_needs_language_fallback = contains_powershell_smart_quote(
+      program,
+    ) ||
+    contains_powershell_native_line_break(program)
   for arg in args {
-    if contains_powershell_smart_quote(arg) {
-      // PowerShell treats U+2018..U+201E as single/double quote delimiters
-      // after `--%`. Single-quoted language-level literals are safe.
-      return render_command_parts(PowerShell, program, args)
-    }
     if contains_powershell_legacy_operator(arg) {
       has_legacy_operator = true
     }
-    if contains_powershell_native_line_break(arg) {
-      // The legacy branch is a PowerShell command line; line terminators and
-      // form-feed/vertical-tab are token separators even inside double quotes.
-      // Falling back to the checked language renderer keeps the command safe
-      // but does not claim PS5.1 exact argv; try_render_mode reports
-      // PowerShellNativeUnsupported for these inputs.
-      has_missing_legacy = true
+    if contains_powershell_smart_quote(arg) ||
+      contains_powershell_native_line_break(arg) {
+      // The legacy stop-parsing branch is a PowerShell command line; line
+      // terminators and smart quotes are delimiters there. Fall back to safe
+      // language-level single-quoted literals for PS5.1/7.0-7.2. PowerShell
+      // 7.3+ still takes its exact Standard-mode branch above.
+      legacy_needs_language_fallback = true
     }
   }
   let ps7_args : Array[String] = []
@@ -537,31 +592,51 @@ fn render_powershell_native_command(
     ps7_args.push(quote_powershell(arg))
     if has_legacy_operator {
       raw_args.push(quote_powershell_legacy_operator_arg(arg))
+    } else if contains_powershell_unicode_space(arg) {
+      // MSVCRT does not split on Unicode spaces, but PowerShell's legacy
+      // stop-parsing tokenizer trims/splits them. Quoting keeps the value
+      // intact for CRT/CommandLineToArgvW targets.
+      raw_args.push(quote_windows_always(arg))
     } else {
       // No PowerShell pipeline/chain operator in the command: standard MSVCRT
       // quoting works for both CRT and CommandLineToArgvW targets.
       raw_args.push(quote_create_process(arg))
     }
   }
-  let ps7_joined = ps7_args.join(" ")
-  let raw_joined = raw_args.join(" ")
-  let ps7_cmd = "& " + program_literal + " " + ps7_joined
-  let raw_cmd = "& " + program_literal + " --% " + raw_joined
-  if has_missing_legacy {
-    // The legacy stop-parsing branch cannot carry these characters verbatim;
-    // keep the language-level single-quoted invocation (safe on every
-    // version) instead of embedding a line break in Invoke-Expression.
-    return "& " + program_literal + " " + ps7_joined
+  let ps7_cmd = "& " + program_literal + " " + ps7_args.join(" ")
+  let raw_cmd = "& " + program_literal + " --% " + raw_args.join(" ")
+  let ps7_cmd_with_redirect = ps7_cmd + redirect_suffix
+  let ps7_branch = "if ($MyInvocation.ExpectingInput) { $input | " +
+    ps7_cmd_with_redirect +
+    " } else { " +
+    ps7_cmd_with_redirect +
+    " }"
+  let legacy_branch = if legacy_needs_language_fallback {
+    // Keep the language-level single-quoted invocation (safe on every
+    // version) instead of embedding smart quotes or line breaks in
+    // Invoke-Expression.
+    ps7_branch
+  } else {
+    // Invoke-Expression does not accept pipeline input, so the pipeline case
+    // uses the language-level invocation to forward `$input`; the normal case
+    // keeps the exact stop-parsing branch.
+    "if ($MyInvocation.ExpectingInput) { $input | " +
+    ps7_cmd_with_redirect +
+    " } else { Invoke-Expression '" +
+    escape_powershell_single_quoted(raw_cmd) +
+    "'" +
+    redirect_suffix +
+    " }"
   }
   let buf = StringBuilder()
   buf.write_string(
-    "& { if ((($PSVersionTable.PSVersion.Major -gt 7) -or ($PSVersionTable.PSVersion.Major -eq 7 -and $PSVersionTable.PSVersion.Minor -ge 3)) -and $PSNativeCommandArgumentPassing -ne 'Legacy') { ",
+    "& { if ((($PSVersionTable.PSVersion.Major -gt 7) -or ($PSVersionTable.PSVersion.Major -eq 7 -and $PSVersionTable.PSVersion.Minor -ge 3))) { $PSNativeCommandArgumentPassing = 'Standard'; ",
   )
-  buf.write_string(ps7_cmd)
-  buf.write_string(" } else { Invoke-Expression '")
-  buf.write_string(escape_powershell_single_quoted(raw_cmd))
-  buf.write_string("' } }")
-  buf.to_string()
+  buf.write_string(ps7_branch)
+  buf.write_string(" } else { ")
+  buf.write_string(legacy_branch)
+  buf.write_string(" } }")
+  return buf.to_string()
 }
 
 ///|
@@ -699,21 +774,35 @@ pub fn Command::render_cmd_batch(self : Command, redirect? : String) -> String {
 /// output to `redirect`.
 ///
 /// Use this for native `.exe` programs across Windows PowerShell 5.1 and
-/// PowerShell 7+. Arguments with `|` or `&&` use the PowerShell-aware legacy
-/// double-quote encoding;
-/// arguments with U+2018..U+201E fall back to safe language-level literals
-/// (exact on PowerShell 7.3+). See `render_powershell_native_command` for the
-/// platform limits and use `try_render(..., native=true)` to detect the
-/// non-portable boundary, or `render_create_process` for exact raw argv. For
-/// cmdlets, functions and scripts use `render(Shell::PowerShell)` instead.
+/// PowerShell 7+. PowerShell 7.3+ runs single-quoted literals in a child scope
+/// that locally selects Standard argument passing; PowerShell 5.1 and 7.0-7.2
+/// use stop-parsing (arguments with `|`/`&&` use the PowerShell-aware legacy
+/// double-quote encoding, and non-ASCII Unicode spaces are double-quoted).
+/// Smart quotes, line separators and other characters outside the legacy
+/// portability boundary fall back to safe language-level literals on older
+/// PowerShell versions while staying exact on 7.3+. See
+/// `render_powershell_native_command` for the platform limits and use
+/// `try_render(..., native=true)` to detect the non-portable boundary, or
+/// `render_create_process` for exact raw argv. For cmdlets, functions and
+/// scripts use `render(Shell::PowerShell)` instead.
+///
+/// Commands with arguments are wrapped in `& { ... }` for runtime version and
+/// preference selection. The wrapper forwards PowerShell pipeline input via
+/// `$input`; on PS5.1/7.0-7.2 that pipeline-input case uses language-level
+/// invocation (empty arguments/embedded quotes fall under legacy marshaling
+/// limits), and on PowerShell 7.4+ native-to-native raw byte pipelines are
+/// text-decoded in either direction when a wrapped invocation is involved.
+/// It also resets `$?` after invocation, so check `$LASTEXITCODE` for native
+/// exit status. No-argument invocations stay direct and avoid these wrapper
+/// effects.
 pub fn Command::render_powershell_native(
   self : Command,
   redirect? : String,
 ) -> String {
-  let command = render_powershell_native_command(self.program, self.args)
   match redirect {
-    Some(path) => append_output_redirect(command, PowerShell, path)
-    None => command
+    Some(path) =>
+      render_powershell_native_command(self.program, self.args, redirect=path)
+    None => render_powershell_native_command(self.program, self.args)
   }
 }
 
@@ -800,12 +889,21 @@ pub fn Command::try_render_mode(
         Some(path) => self.render_cmd_batch(redirect=path)
         None => self.render_cmd_batch()
       }
-    Native => render_powershell_native_command(self.program, self.args)
+    Native =>
+      match redirect_value {
+        Some(path) =>
+          render_powershell_native_command(
+            self.program,
+            self.args,
+            redirect=path,
+          )
+        None => render_powershell_native_command(self.program, self.args)
+      }
     Language => render_command_parts(shell, self.program, self.args)
   }
   match mode {
-    Batch => Ok(command)
-    _ =>
+    Batch | Native => Ok(command)
+    Language =>
       match redirect_value {
         Some(path) => Ok(append_output_redirect(command, shell, path))
         None => Ok(command)

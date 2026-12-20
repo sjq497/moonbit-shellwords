@@ -100,7 +100,7 @@ fn quote_unsupported_reason(value : String, shell : @lib.Shell?) -> String? {
         }
         if c.to_int() == 0x1A {
           return Some(
-            "U+001A is not representable in a batch file; use render --batch for .bat/.cmd output",
+            "U+001A is not representable in a batch file; for literal Ctrl-Z use a direct CreateProcess API instead of a shell fragment",
           )
         }
       }
@@ -180,7 +180,7 @@ fn batch_control_reason(value : String) -> String? {
   for c in value {
     if c.to_int() == 0x1A {
       return Some(
-        "U+001A is not representable in a batch file; use render --batch for .bat/.cmd output",
+        "U+001A is not representable in a batch file; for literal Ctrl-Z use a direct CreateProcess API instead of a shell fragment",
       )
     }
   }
@@ -306,7 +306,7 @@ fn dispatch_result(
   flags : Flags,
   positional : Array[String],
   target : Target?,
-  env : Map[String, String],
+  env : EnvSnapshot,
 ) -> CliResult {
   match command {
     "split" => {
@@ -369,9 +369,10 @@ fn dispatch_result(
 }
 
 ///|
-/// Execute the CLI with explicit argv and environment. Pure with respect to
-/// process globals: outputs and exit code are returned to the caller.
-fn run_text(args : Array[String], env : Map[String, String]) -> CliResult {
+/// Execute the CLI with explicit argv and a platform-aware environment
+/// snapshot. Pure with respect to process globals: outputs and exit code are
+/// returned to the caller.
+fn run_text(args : Array[String], env : EnvSnapshot) -> CliResult {
   if args.length() == 0 {
     return failure_result("missing subcommand", 1)
   }
@@ -415,17 +416,6 @@ fn finish(result : CliResult) -> Unit {
 }
 
 ///|
-/// Normalize environment keys to uppercase so lookups behave the same on
-/// Windows (`ComSpec`, `OS`) and POSIX (`SHELL`, `MSYSTEM`) hosts.
-fn current_env() -> Map[String, String] {
-  let normalized : Map[String, String] = Map([])
-  for key, value in @env.get_env_vars() {
-    normalized[key.to_upper()] = value
-  }
-  normalized
-}
-
-///|
 #cfg(target="js")
 fn cli_args() -> Array[String] {
   // Node's process.argv starts with the runtime executable and script path.
@@ -454,5 +444,5 @@ fn cli_args() -> Array[String] {
 
 ///|
 fn main {
-  finish(run_text(cli_args(), current_env()))
+  finish(run_text(cli_args(), EnvSnapshot::from_process()))
 }

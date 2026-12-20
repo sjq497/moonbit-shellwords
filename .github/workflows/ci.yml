@@ -133,12 +133,15 @@ jobs:
 
       - name: ensure expected shells are installed
         run: |
-          for shell in bash dash zsh ksh mksh pwsh; do
+          for shell in bash dash zsh ksh mksh sh pwsh; do
             command -v "$shell" >/dev/null || { echo "missing $shell"; exit 1; }
           done
 
       - name: compare quoting across all POSIX shells
-        run: python3 scripts/verify_posix_shells.py --require bash,dash,zsh,ksh,mksh
+        run: python3 scripts/verify_posix_shells.py --require bash,dash,zsh,ksh,mksh,sh
+
+      - name: compare splitting across all POSIX shells
+        run: python3 scripts/verify_split.py --require bash,dash,zsh,ksh,mksh,sh
 
       - name: verify command rendering and native argv across shells
         run: python3 scripts/verify_render_argv.py --require-posix --require-pwsh --allow-skip
@@ -160,8 +163,11 @@ jobs:
       - name: compare quoting across macOS bash/zsh/sh
         run: python3 scripts/verify_posix_shells.py --require bash,zsh,sh
 
+      - name: compare splitting across macOS bash/zsh/sh
+        run: python3 scripts/verify_split.py --require bash,zsh,sh
+
       - name: verify command rendering with macOS shells
-        run: python3 scripts/verify_render_argv.py --require-posix --allow-skip
+        run: python3 scripts/verify_render_argv.py --require-posix --require-pwsh --allow-skip
 
   cmd-verification:
     name: verify cmd.exe and PowerShell 5.1/7+ quoting
@@ -185,6 +191,9 @@ jobs:
       - name: compare POSIX shells available on Windows (Git Bash/dash)
         run: python scripts/verify_posix_shells.py --require bash,dash,sh
 
+      - name: compare splitting with Windows POSIX shells (Git Bash/dash)
+        run: python scripts/verify_split.py --require bash,dash,sh
+
       - name: verify command rendering, native argv and injection regressions
         run: python scripts/verify_render_argv.py --require-posix --require-pwsh --require-powershell5 --require-cmd
 
@@ -198,6 +207,9 @@ jobs:
         uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
         with:
           version: latest
+
+      - name: check release version consistency
+        run: python3 scripts/check_release.py --ref "$GITHUB_REF"
 
       - name: build and inspect the package archive
         shell: bash

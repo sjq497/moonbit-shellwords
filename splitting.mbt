@@ -23,8 +23,11 @@ pub(all) enum SplitErrorKind {
 }
 
 ///|
-/// A splitting failure together with the character offset where the offending
-/// construct starts.
+/// A splitting failure together with the UTF-16 code-unit offset where the
+/// offending construct starts. The offset uses the same unit as
+/// `String::length` and `String::substring`, so it can be used directly to
+/// slice the original input; non-BMP characters (for example emoji) occupy
+/// two code units.
 #derive(Eq, Debug)
 pub(all) struct SplitError {
   kind : SplitErrorKind
@@ -41,7 +44,7 @@ pub fn SplitError::describe(self : SplitError) -> String {
     UnsupportedOperator => "unsupported shell operator"
     NulByte => "NUL byte"
   }
-  "\{reason} at character \{self.position}"
+  "\{reason} at offset \{self.position}"
 }
 
 ///|
@@ -93,10 +96,19 @@ pub fn split_with(
   }
   let chars = input.to_array()
   let len = chars.length()
+  // Error positions are UTF-16 code-unit offsets (the unit used by
+  // String::length / String::substring), not indices into the decoded Char
+  // array: a non-BMP character is one Char but two code units.
+  let offsets : Array[Int32] = []
+  let mut utf16_offset = 0
+  for c in chars {
+    offsets.push(utf16_offset)
+    utf16_offset = utf16_offset + c.utf16_len()
+  }
   let mut nul_check = 0
   while nul_check < len {
     if chars[nul_check].to_int() == 0 {
-      return Err({ kind: NulByte, position: nul_check, })
+      return Err({ kind: NulByte, position: offsets[nul_check], })
     }
     nul_check = nul_check + 1
   }
@@ -124,7 +136,7 @@ pub fn split_with(
         // An unquoted line break ends a simple command. Another non-blank,
         // non-comment token after it starts a second command; report the line
         // break rather than silently merging both command lines into one argv.
-        return Err({ kind: UnsupportedOperator, position: i, })
+        return Err({ kind: UnsupportedOperator, position: offsets[i], })
       }
       i = i + step
     } else if allow_comments && c == '#' && !in_word {
@@ -137,7 +149,7 @@ pub fn split_with(
       }
     } else if c == '\\' {
       if i + 1 >= len {
-        return Err({ kind: TrailingEscape, position: i, })
+        return Err({ kind: TrailingEscape, position: offsets[i], })
       }
       let escaped = chars[i + 1]
       if escaped == '\n' {
@@ -166,7 +178,10 @@ pub fn split_with(
         i = i + 1
       }
       if !closed {
-        return Err({ kind: UnterminatedSingleQuote, position: opened_at, })
+        return Err({
+          kind: UnterminatedSingleQuote,
+          position: offsets[opened_at],
+        })
       }
     } else if c == '"' {
       in_word = true
@@ -181,7 +196,10 @@ pub fn split_with(
           break
         } else if d == '\\' {
           if i + 1 >= len {
-            return Err({ kind: UnterminatedDoubleQuote, position: opened_at, })
+            return Err({
+              kind: UnterminatedDoubleQuote,
+              position: offsets[opened_at],
+            })
           }
           let escaped = chars[i + 1]
           if escaped == '$' ||
@@ -208,7 +226,10 @@ pub fn split_with(
         }
       }
       if !closed {
-        return Err({ kind: UnterminatedDoubleQuote, position: opened_at, })
+        return Err({
+          kind: UnterminatedDoubleQuote,
+          position: offsets[opened_at],
+        })
       }
     } else if c == ';' ||
       c == '&' ||
@@ -217,7 +238,7 @@ pub fn split_with(
       c == '>' ||
       c == '(' ||
       c == ')' {
-      return Err({ kind: UnsupportedOperator, position: i, })
+      return Err({ kind: UnsupportedOperator, position: offsets[i], })
     } else {
       in_word = true
       current.write_char(c)

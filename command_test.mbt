@@ -1,6 +1,44 @@
 // Behaviour tests for the `Command` builder and the `Shell` helpers.
 
 ///|
+/// Build the expected PowerShell native runtime wrapper around already-rendered
+/// PS7+ and legacy branches.
+fn ps_native_wrapper(ps7_branch : String, legacy_branch : String) -> String {
+  "& { if ((($PSVersionTable.PSVersion.Major -gt 7) -or ($PSVersionTable.PSVersion.Major -eq 7 -and $PSVersionTable.PSVersion.Minor -ge 3))) { $PSNativeCommandArgumentPassing = 'Standard'; " +
+  ps7_branch +
+  " } else { " +
+  legacy_branch +
+  " } }"
+}
+
+///|
+/// Expected PS7.3+ / legacy-fallback branch that forwards PowerShell pipeline
+/// input while leaving OS stdin alone when no pipeline input is expected.
+fn ps_native_forwarding(cmd : String) -> String {
+  "if ($MyInvocation.ExpectingInput) { $input | " +
+  cmd +
+  " } else { " +
+  cmd +
+  " }"
+}
+
+///|
+/// Expected stop-parsing legacy branch with pipeline-input fallback.
+fn ps_native_stop_parsing(
+  ps7_cmd_with_redirect : String,
+  raw_expression : String,
+  redirect_suffix : String,
+) -> String {
+  "if ($MyInvocation.ExpectingInput) { $input | " +
+  ps7_cmd_with_redirect +
+  " } else { Invoke-Expression '" +
+  raw_expression +
+  "'" +
+  redirect_suffix +
+  " }"
+}
+
+///|
 test "shell: names and parsing" {
   assert_eq(@shellwords.Shell::Posix.name(), "posix")
   assert_eq(@shellwords.Shell::Cmd.name(), "cmd")
@@ -455,31 +493,89 @@ test "command: raw CreateProcess rendering" {
 }
 
 ///|
+test "command: PowerShell native renderer scopes Standard for legacy Windows targets" {
+  // PowerShell 7.3+ Windows mode uses its historical lossy argument passer for
+  // cmd.exe, cscript.exe, find.exe, sqlcmd.exe, wscript.exe and batch/script
+  // extensions even though the preference is not 'Legacy'. The renderer must
+  // therefore select Standard locally before invoking any native program.
+  let cmd = @shellwords.Command::new("cmd.exe").arg("").arg("a b").arg("a\"b")
+  let rendered = cmd.render_powershell_native()
+  assert_true(rendered.contains("$PSNativeCommandArgumentPassing = 'Standard'"))
+  assert_true(rendered.contains("& 'cmd.exe' '' 'a b' 'a\"b'"))
+  assert_true(rendered.contains("Invoke-Expression"))
+  assert_eq(
+    cmd.try_render_mode(
+      @shellwords.Shell::PowerShell,
+      @shellwords.RenderMode::Native,
+    ),
+    Ok(rendered),
+  )
+  // A batch file is also on PowerShell's legacy-passing list.
+  let batch = @shellwords.Command::new("C:\\Temp\\tool.cmd").arg("a|b")
+  let batch_rendered = batch.render_powershell_native()
+  assert_true(batch_rendered.contains("& 'C:\\Temp\\tool.cmd' 'a|b'"))
+  assert_true(
+    batch_rendered.contains("$PSNativeCommandArgumentPassing = 'Standard'"),
+  )
+}
+
+///|
 test "command: PowerShell native renderer covers PS5 and PS7 branches" {
   assert_eq(
     @shellwords.Command::new("moon").render_powershell_native(),
     "& 'moon'",
   )
+  // No-argument invocations stay direct (no runtime wrapper) and still apply
+  // literal-path redirection rules.
+  assert_eq(
+    @shellwords.Command::new("moon").render_powershell_native(
+      redirect="out.txt",
+    ),
+    "& 'moon' > out.txt",
+  )
+  assert_eq(
+    @shellwords.Command::new("moon").render_powershell_native(
+      redirect="a[b].txt",
+    ),
+    "& 'moon' | Out-File -LiteralPath 'a[b].txt'",
+  )
   let native = @shellwords.Command::new("python").arg("hello world")
+  let hello_ps7 = "& 'python' 'hello world'"
+  let hello_raw = "& ''python'' --% \"hello world\""
   assert_eq(
     native.render_powershell_native(),
-    "& { if ((($PSVersionTable.PSVersion.Major -gt 7) -or ($PSVersionTable.PSVersion.Major -eq 7 -and $PSVersionTable.PSVersion.Minor -ge 3)) -and $PSNativeCommandArgumentPassing -ne 'Legacy') { & 'python' 'hello world' } else { Invoke-Expression '& ''python'' --% \"hello world\"' } }",
+    ps_native_wrapper(
+      ps_native_forwarding(hello_ps7),
+      ps_native_stop_parsing(hello_ps7, hello_raw, ""),
+    ),
   )
   assert_eq(
     native.render_powershell_native(redirect="out.txt"),
-    "& { if ((($PSVersionTable.PSVersion.Major -gt 7) -or ($PSVersionTable.PSVersion.Major -eq 7 -and $PSVersionTable.PSVersion.Minor -ge 3)) -and $PSNativeCommandArgumentPassing -ne 'Legacy') { & 'python' 'hello world' } else { Invoke-Expression '& ''python'' --% \"hello world\"' } } > out.txt",
+    ps_native_wrapper(
+      ps_native_forwarding(hello_ps7 + " > out.txt"),
+      ps_native_stop_parsing(hello_ps7 + " > out.txt", hello_raw, " > out.txt"),
+    ),
   )
+  let wildcard_suffix = " | Out-File -LiteralPath 'a[b].txt'"
   assert_eq(
     native.render_powershell_native(redirect="a[b].txt"),
-    "& { if ((($PSVersionTable.PSVersion.Major -gt 7) -or ($PSVersionTable.PSVersion.Major -eq 7 -and $PSVersionTable.PSVersion.Minor -ge 3)) -and $PSNativeCommandArgumentPassing -ne 'Legacy') { & 'python' 'hello world' } else { Invoke-Expression '& ''python'' --% \"hello world\"' } } | Out-File -LiteralPath 'a[b].txt'",
+    ps_native_wrapper(
+      ps_native_forwarding(hello_ps7 + wildcard_suffix),
+      ps_native_stop_parsing(
+        hello_ps7 + wildcard_suffix,
+        hello_raw,
+        wildcard_suffix,
+      ),
+    ),
   )
   // PS5 stop-parsing uses doubled quotes so `|` stays inside PowerShell's
   // naive quote state and every argument leaves an even quote parity.
   let piped = @shellwords.Command::new("python").arg("a\"b|c")
-  let expected = "& { if ((($PSVersionTable.PSVersion.Major -gt 7) -or ($PSVersionTable.PSVersion.Major -eq 7 -and $PSVersionTable.PSVersion.Minor -ge 3)) -and $PSNativeCommandArgumentPassing -ne 'Legacy') { " +
-    "& 'python' 'a\"b|c' } else { Invoke-Expression '" +
-    "& ''python'' --% \"a\"\"b|c\"" +
-    "' } }"
+  let piped_ps7 = "& 'python' 'a\"b|c'"
+  let expected = ps_native_wrapper(
+    ps_native_forwarding(piped_ps7),
+    ps_native_stop_parsing(piped_ps7, "& ''python'' --% \"a\"\"b|c\"", ""),
+  )
   assert_eq(piped.render_powershell_native(), expected)
   // Pipe-containing args use doubled-quote escaping (CRT/UCRT safe); cover
   // backslash runs before a quote and at the end of the value.
@@ -506,34 +602,63 @@ test "command: PowerShell native renderer covers PS5 and PS7 branches" {
     ),
     Ok(chained_rendered),
   )
-  // Smart quotes are PowerShell delimiters; fall back to language-level
-  // single-quoted literals for safety.
+  // Smart quotes are PowerShell delimiters; the PS7.3+ branch uses single
+  // quoted literals, while the PS5.1/7.0-7.2 branch falls back to the same
+  // safe language-level literals instead of embedding them in stop-parsing.
   let smart = @shellwords.Command::new("python").arg("a\u{201c}| b\u{201d}")
+  let smart_rendered = smart.render_powershell_native()
+  assert_eq(smart_rendered.contains("Invoke-Expression"), false)
   assert_eq(
-    smart.render_powershell_native(),
-    smart.render(@shellwords.Shell::PowerShell),
+    smart_rendered.contains("$PSNativeCommandArgumentPassing = 'Standard'"),
+    true,
+  )
+  assert_eq(
+    smart.try_render_mode(
+      @shellwords.Shell::PowerShell,
+      @shellwords.RenderMode::Native,
+    ),
+    Err(@shellwords.PowerShellNativeUnsupported),
   )
   let smart_single = @shellwords.Command::new("python").arg("a\u{2019}|b")
-  assert_eq(
-    smart_single.render_powershell_native(),
-    smart_single.render(@shellwords.Shell::PowerShell),
-  )
+  let smart_single_rendered = smart_single.render_powershell_native()
+  assert_eq(smart_single_rendered.contains("Invoke-Expression"), false)
+  assert_eq(smart_single_rendered.contains("& 'python' 'a’’|b'"), true)
   // Commands without `|`/`&&` use standard CRT escaping in the legacy branch,
   // which is also compatible with CommandLineToArgvW targets.
   let quoted = @shellwords.Command::new("python").arg("a\"b")
   assert_eq(quoted.render_powershell_native().contains("a\\\"b"), true)
-  // Line separators cannot be embedded in the PS5.1/Legacy stop-parsing
-  // branch without starting a new command there; the unchecked renderer falls
-  // back to the safe language-level single-quoted invocation, while the
-  // checked API fails closed.
-  let newline_cmd = @shellwords.Command::new("python").arg("a\nb")
+  // Non-ASCII Unicode spaces are token separators to PowerShell's legacy
+  // stop-parsing branch even though MSVCRT does not need to quote them; they
+  // must be double-quoted there so a leading U+3000 is not trimmed.
+  let unicode_space = @shellwords.Command::new("python")
+    .arg("\u{3000}a")
+    .arg("a\u{00A0}b")
+  let unicode_space_rendered = unicode_space.render_powershell_native()
   assert_eq(
-    newline_cmd.render_powershell_native(),
-    newline_cmd.render(@shellwords.Shell::PowerShell),
+    unicode_space_rendered.contains("--% \"\u{3000}a\" \"a\u{00A0}b\""),
+    true,
   )
   assert_eq(
-    newline_cmd.render_powershell_native().contains("Invoke-Expression"),
-    false,
+    unicode_space_rendered.contains("& 'python' '\u{3000}a' 'a\u{00A0}b'"),
+    true,
+  )
+  assert_eq(
+    unicode_space.try_render_mode(
+      @shellwords.Shell::PowerShell,
+      @shellwords.RenderMode::Native,
+    ),
+    Ok(unicode_space_rendered),
+  )
+  // Line separators cannot be embedded in the PS5.1/Legacy stop-parsing
+  // branch without starting a new command there; the unchecked renderer keeps
+  // the PS7.3+ branch exact and falls back to safe single-quoted literals on
+  // older versions, while the checked API fails closed.
+  let newline_cmd = @shellwords.Command::new("python").arg("a\nb")
+  let newline_rendered = newline_cmd.render_powershell_native()
+  assert_eq(newline_rendered.contains("Invoke-Expression"), false)
+  assert_eq(
+    newline_rendered.contains("$PSNativeCommandArgumentPassing = 'Standard'"),
+    true,
   )
   assert_eq(
     newline_cmd.try_render_mode(
@@ -545,8 +670,8 @@ test "command: PowerShell native renderer covers PS5 and PS7 branches" {
   for raw in ["a\u{0B}b", "a\u{0C}b", "a\u{2028}b", "a\u{2029}b", "a\u{0085}b"] {
     let cmd = @shellwords.Command::new("python").arg(raw)
     assert_eq(
-      cmd.render_powershell_native(),
-      cmd.render(@shellwords.Shell::PowerShell),
+      cmd.render_powershell_native().contains("Invoke-Expression"),
+      false,
     )
     assert_eq(
       cmd.try_render_mode(
@@ -565,22 +690,14 @@ test "command: PowerShell native renderer covers PS5 and PS7 branches" {
     ),
     Err(@shellwords.PowerShellNativeUnsupported),
   )
-  // Program-position smart quotes/line separators must also take the safe
-  // language-level fallback in the unchecked native renderer.
+  // Program-position smart quotes/line separators must also avoid
+  // Invoke-Expression in the legacy branch.
   let prog_newline = @shellwords.Command::new("py\nthon").arg("ok")
-  assert_eq(
-    prog_newline.render_powershell_native(),
-    prog_newline.render(@shellwords.Shell::PowerShell),
-  )
   assert_eq(
     prog_newline.render_powershell_native().contains("Invoke-Expression"),
     false,
   )
   let prog_smart = @shellwords.Command::new("py\u{2019}thon").arg("ok")
-  assert_eq(
-    prog_smart.render_powershell_native(),
-    prog_smart.render(@shellwords.Shell::PowerShell),
-  )
   assert_eq(
     prog_smart.render_powershell_native().contains("Invoke-Expression"),
     false,

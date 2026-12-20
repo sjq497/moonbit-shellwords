@@ -4,6 +4,110 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-20
+
+### Security
+
+- Fixed PowerShell 7.3+ native rendering when
+  `$PSNativeCommandArgumentPassing` is `Windows` (the default on Windows) or
+  `Legacy`. `Windows` mode still routes `cmd.exe`, `cscript.exe`, `find.exe`,
+  `sqlcmd.exe`, `wscript.exe` and `.bat`/`.cmd`/`.js`/`.wsf`/`.vbs` targets
+  through PowerShell's historical lossy argument passer, so single-quoted
+  literals corrupted empty/quoted arguments. The renderer now runs the
+  PS7.3+ branch inside its existing child scope with
+  `$PSNativeCommandArgumentPassing = 'Standard'`, restoring the caller's
+  preference automatically when the block exits. PowerShell 5.1 and
+  PowerShell 7.0-7.2 keep the stop-parsing legacy branch. Real PowerShell
+  7.7 tests now cover `cmd.exe`, `.cmd` wrappers and the default, `Legacy` and
+  `Standard` preferences.
+- `--shell auto` is now deliberately fail-closed: it only recognizes a clean
+  PowerShell environment whose `PSModulePath` positively names PowerShell and
+  which carries no inherited `PROMPT`, `MSYSTEM`, `SHLVL` or conflicting
+  `SHELL` marker. Clearing `PSModulePath` inside PowerShell previously made
+  auto emit cmd.exe double quotes (or POSIX quotes under Git Bash), allowing
+  PowerShell to evaluate `$()` or close the string and execute injected
+  commands. Auto no longer guesses cmd.exe, Git Bash, MSYS2 or POSIX shells
+  from inherited variables; pass `--shell` or set `SHELLWORDS_SHELL` there.
+- Environment handling is now platform-aware through `EnvSnapshot`: POSIX
+  variable names are case-sensitive (`shellwords_shell`/`shell` are ignored),
+  Windows names remain case-insensitive, and `PROMPT` presence is checked
+  before trimming, so a whitespace-only prompt cannot bypass the nested-shell
+  conflict checks.
+
+### Fixed
+
+- `split` / `split_with` error positions are now UTF-16 code-unit offsets
+  matching `String::length` and `String::substring` instead of decoded
+  `Char`-array indices, and `SplitError::describe()` reports `at offset N`.
+  Previously a non-BMP prefix such as an emoji made the reported position
+  unusable for slicing the original input (for example `"🍣'"` reported 1 while
+  the quote starts at code unit 2).
+- `escape_posix_double_quoted` now quote-splices `!` as `"'!'"` so values
+  containing `!` survive interactive bash/zsh history expansion (BANG_HIST)
+  inside the caller's surrounding double quotes; bash/dash/zsh/mksh roundtrips
+  were verified. README now covers interactive zsh as well as bash.
+- CLI `quote`/`join` U+001A diagnostics no longer suggest `render --batch`,
+  which rejects the same input through the checked batch path.
+- CLI `--shell ""`, `--shell "   "`, `--shell=   ` and `--shell " fish "`
+  now share the same trimmed diagnostics (`--shell needs a value` /
+  `unknown shell: fish`).
+- Unchecked `render_powershell_native` now keeps the PS7.3+ branch exact for
+  smart quotes and line separators instead of falling back to language-level
+  literals for every PowerShell version; PS5.1/7.0-7.2 still fall back safely.
+- PowerShell native rendering fixes found in the follow-up Windows audit:
+  - PS5.1/7.0-7.2 stop-parsing now double-quotes arguments containing
+    non-ASCII Unicode spaces (U+00A0, U+1680, U+2000-U+200A, U+202F, U+205F,
+    U+3000), so a leading U+3000 is no longer trimmed from the first argument.
+  - The generated `& { ... }` wrapper forwards PowerShell pipeline input via
+    `$input` when `$MyInvocation.ExpectingInput` is true while preserving
+    OS-level stdin when no pipeline input is present. On PS5.1/7.0-7.2 the
+    pipeline-input case necessarily uses language-level invocation (so empty
+    args/embedded quotes fall under legacy marshaling limits); PS7.3+ stays
+    exact. Any native-to-native raw byte pipeline involving a wrapped
+    invocation (args > 0), in either direction, crosses PowerShell's object
+    pipeline and is decoded/re-encoded on PowerShell 7.4+; README and public
+    API docs explain using the language renderer or raw process API for
+    byte-exact native-to-native pipelines (no-argument invocations stay
+    direct).
+  - Native output redirection is emitted on the inner native invocation, so
+    PowerShell 7.4+ raw byte redirection is no longer normalized by the outer
+    scriptblock (wildcard paths still use `Out-File -LiteralPath`).
+  - Documented that invoking the wrapper resets `$?`; callers should inspect
+    `$LASTEXITCODE` for native exit status.
+- Property tests now model the documented zsh precommand `command` prefix for
+  program names `-`/`noglob` instead of asserting a false join/split identity;
+  explicit fixed cases cover program vs. argument position.
+- `verify_render_argv.py` no longer skips mksh for the quoted `time` program
+  name (mksh resolves the external executable when the word is quoted), and
+  README boundary wording was corrected: `command` does not bypass
+  bash/dash/mksh builtins, and interactive zsh history expansion is covered
+  by `escape_posix_double_quoted`.
+- Verification tooling:
+  - `verify_cmd_argv.py` validates the exact lossy result for whitelisted
+    cmd.exe boundaries (`%PATH%` expansion, LF truncation) instead of treating
+    any mismatch as a documented limitation.
+  - CLI result array lengths are checked before zipping so a short result
+    cannot silently shrink a shell matrix.
+  - `verify_posix_shells.py` auto-discovers MSYS2 roots from the running
+    Python/MSYS environment (in addition to `MSYS2_ROOT`) and reports
+    ksh/mksh versions.
+  - `verify_against_shell.py` rejects WSL `bash.exe` launchers consistently.
+  - Added `scripts/verify_split.py` (real-shell splitter oracle) and
+    `scripts/check_release.py` (moon.mod/README/CHANGELOG/tag consistency).
+  - CI macOS render job requires pwsh, Linux shell jobs require `sh`, and all
+    real-shell jobs run the new split oracle.
+- README installation now includes the required `moon.pkg` import snippet,
+  fixes the stale PowerShell render example, and documents the stricter
+  `--shell auto` contract and PowerShell native preference scoping.
+
+### Added
+
+- Real-shell regression coverage for PowerShell 7 Windows-mode `cmd.exe` and
+  `.cmd` targets, plus a real-shell splitter verification script.
+- Library test for non-BMP split error offsets plus CLI `EnvSnapshot` raw
+  presence/platform case rules; module total is now 93 tests (75 library + 18
+  CLI), library coverage remains 100%.
+
 ## [0.4.0] - 2026-12-19
 
 ### Added

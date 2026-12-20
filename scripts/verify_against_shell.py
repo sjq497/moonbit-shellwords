@@ -40,6 +40,22 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUTPUT = os.path.join(ROOT, "verified_cases_test.mbt")
 
 
+def is_wsl_launcher(path: str) -> bool:
+    """Return True for the Windows WSL ``bash.exe`` shim (not a POSIX runtime).
+
+    ``C:\\Windows\\System32\\bash.exe`` and the Store app execution alias
+    ``...\\WindowsApps\\bash.exe`` are launchers for a WSL distribution. They
+    cannot open a Windows temporary script path the way Git Bash/MSYS can, so
+    callers that need a real POSIX runtime must skip them.
+    """
+    if not path:
+        return False
+    normalized = os.path.normcase(os.path.abspath(path))
+    return normalized.endswith(os.path.join("system32", "bash.exe")) or normalized.endswith(
+        os.path.join("windowsapps", "bash.exe")
+    )
+
+
 def default_bash() -> str:
     override = os.environ.get("SHELLWORDS_BASH")
     if override:
@@ -52,8 +68,9 @@ def default_bash() -> str:
             shutil.which("bash") or "",
         ]
         for candidate in candidates:
-            if candidate and os.path.exists(candidate):
+            if candidate and os.path.exists(candidate) and not is_wsl_launcher(candidate):
                 return candidate
+        return "bash"
     return shutil.which("bash") or "bash"
 
 
@@ -183,6 +200,7 @@ def run_cli(*args: str) -> str:
         ["moon", "run", "cmd/main", "--", *args],
         cwd=ROOT,
         capture_output=True,
+        timeout=300,
     )
     if completed.returncode != 0:
         sys.stderr.write(completed.stderr.decode("utf-8", "replace"))
@@ -190,10 +208,28 @@ def run_cli(*args: str) -> str:
     return completed.stdout.decode("utf-8")
 
 
+def require_same_length(values: list[str], quoted: list[str], label: str) -> None:
+    """Fail loudly when a CLI result silently loses or duplicates entries.
+
+    Several verifiers iterate ``zip(CORPUS, quoted)``. Without this guard a
+    shorter CLI result would silently shrink the checked matrix while the
+    summary still reported the full corpus size.
+    """
+    if len(quoted) != len(values):
+        raise SystemExit(
+            f"{label}: CLI returned {len(quoted)} quoted value(s) for "
+            f"{len(values)} input value(s)"
+        )
+
+
 def quote_with_cli(shell: str, values: list[str]) -> list[str]:
     """Quote every value in one CLI call; the CLI emits a JSON array."""
     payload = run_cli("quote", "--shell", shell, "--json", "--", *values).strip()
-    return json.loads(payload)
+    quoted = json.loads(payload)
+    if not isinstance(quoted, list) or not all(isinstance(item, str) for item in quoted):
+        raise SystemExit(f"quote --shell {shell} --json returned a non-string array")
+    require_same_length(values, quoted, f"quote --shell {shell}")
+    return quoted
 
 
 def quote_cmd_lexical(values: list[str]) -> list[str]:
@@ -219,6 +255,7 @@ def quote_cmd_lexical(values: list[str]) -> list[str]:
         if not line.startswith(prefix):
             raise SystemExit(f"unexpected render output for {value!r}: {line!r}")
         quoted.append(line[len(prefix):])
+    require_same_length(values, quoted, "cmd lexical quoting")
     return quoted
 
 

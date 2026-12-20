@@ -75,6 +75,10 @@ test "escape_posix_double_quoted" {
   assert_eq(@shellwords.escape_posix_double_quoted("a\\b"), "a\\\\b")
   assert_eq(@shellwords.escape_posix_double_quoted("a`b"), "a\\`b")
   assert_eq(@shellwords.escape_posix_double_quoted("it's"), "it's")
+  // `!` is quote-spliced so interactive bash/zsh history expansion cannot
+  // rewrite it inside the caller's surrounding double quotes.
+  assert_eq(@shellwords.escape_posix_double_quoted("x!echo"), "x\"'!'\"echo")
+  assert_eq(@shellwords.escape_posix_double_quoted("!"), "\"'!'\"")
 }
 
 ///|
