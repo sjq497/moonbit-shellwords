@@ -51,7 +51,7 @@ moon add sjq497/shellwords
 
 ```moonbit
 import {
-  "sjq497/shellwords@0.5.0",
+  "sjq497/shellwords@0.5.1",
 }
 ```
 
@@ -213,7 +213,7 @@ shellwords: unknown option: --nope (put data that starts with `-` after `--`)
 - 换行：`\n` 与 `\r\n` 都算行尾，`\`+`\n`、`\`+`\r\n` 都是续行（包括双引号内部）；**孤立 CR 是普通字符**。未引用的 LF/CRLF 若后面还有非空、非注释词，会被视为第二条命令的边界并返回 `UnsupportedOperator`（位置指向首个换行符）；首尾/中间空行和纯注释行不构成命令。CRLF 处理是库的 Windows 兼容扩展，严格 POSIX shell（如 dash）把 CR 当普通字符；Git/MSYS 下的 shell（Bash/zsh 等）在 Windows 上会从脚本文本中剥掉 CR，属于其运行环境行为。Git Bash/MSYS 启动原生 Windows 程序时，MSYS 运行时还可能改写形似 Unix 路径的参数（如 `/c/...`、`^/`）；必要时设置 `MSYS2_ARG_CONV_EXCL=*` 或使用原生路径。
 - 引用：安全字符集 `[A-Za-z0-9@%+=:,./_-]` 之外一律单引号包裹，内部的 `'` 写成 `'\''`；**前导 `=` 无论其余字符是否安全都会加引号**，防止 zsh 默认 `EQUALS` 选项把 `=cmd` 展开成命令路径；**出现 `==` 或 `:=` 片段时也整词加引号**（如 `a==ls`、`--x==ls`、`a=b:c:=ls`），防止开启 `MAGIC_EQUAL_SUBST` 的 zsh 把赋值/冒号列表中的 `=cmd` 改写为命令路径。`quote_posix`/`quote_posix_mixed` 针对**参数位置**；程序名请用 `Shell::join(argv)` 或 `Command::render`，它们会对 POSIX/bash/zsh/ksh 保留字并集（`if`/`for`/`time`/`select`/`function`/`coproc`/`repeat`/`foreach`/`end`/`nocorrect`/`namespace` 等）、赋值词（`A=1`）以及**前导 `%` 的程序名**（防 zsh job spec）强制加引号。zsh 还会把 `noglob` 与 `-` 当作前置修饰符，即使加引号也不执行同名外部程序，因此程序位对这两个名字输出 `command 'noglob' …` / `command '-' …`，强制按外部可执行文件查找。
 - 已验证：本库的输出由真实 bash、dash、zsh、ksh、mksh、sh 与 Git Bash 按"恰好一个参数"展开后与原字符串逐字节相同（`scripts/verify_posix_shells.py` 逐个 shell 打印路径与版本号；`verified_cases_test.mbt` 表头记录生成时的单个 POSIX shell 与 PowerShell 版本）。
-- 边界：shell 内建命令与别名仍会优先于同名外部程序（例如 bash ≥ 5.2 的 `%` job-control 内建、`builtin`/`command`/`exec`，即使在引号后也会遮蔽同名外部程序，已文档化）；`escape_posix_double_quoted` 会把 `!` 拆成 `"'!'"`（闭合双引号 + 单引号字面量 + 重新打开双引号），因此在交互式 Bash 与 zsh 的 history expansion（`!`）下也安全，但调用方必须保留外层双引号；`quote_posix` / `quote_posix_mixed` 使用单引号，不受影响。
+- 边界：shell 内建命令与别名仍会优先于同名外部程序（例如 bash ≥ 5.2 的 `%` job-control 内建、Debian/Ubuntu 构建的 mksh `time` 即使加引号仍按保留字处理（MSYS2 mksh 则解析为外部程序）、`builtin`/`command`/`exec`，即使在引号后也会遮蔽同名外部程序，已文档化）；`escape_posix_double_quoted` 会把 `!` 拆成 `"'!'"`（闭合双引号 + 单引号字面量 + 重新打开双引号），因此在交互式 Bash 与 zsh 的 history expansion（`!`）下也安全，但调用方必须保留外层双引号；`quote_posix` / `quote_posix_mixed` 使用单引号，不受影响。
 
 **Windows cmd.exe**（`CreateProcess` + MSVCRT 参数解析，以及 `.bat`/`.cmd`）
 
@@ -269,7 +269,7 @@ python scripts/verify_cmd_argv.py
 python scripts/verify_render_argv.py --require-posix --require-pwsh --require-powershell5 --require-cmd
 
 # 发布版本一致性（moon.mod / README / CHANGELOG / 可选 tag）
-python3 scripts/check_release.py --tag v0.5.0
+python3 scripts/check_release.py --tag v0.5.1
 ```
 
 ## 测试与覆盖率

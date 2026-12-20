@@ -4,6 +4,17 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1] - 2026-12-20
+
+### Fixed
+
+- Restored the documented `mksh` `time` exception in
+  `scripts/verify_render_argv.py`: Debian/Ubuntu mksh keeps `time` as a
+  reserved keyword even when the program word is quoted (the MSYS2 mksh build
+  resolves an external executable instead), so the Linux real-shell CI job
+  must skip that one builtin-precedence case. README now states the
+  platform-dependent behavior explicitly.
+
 ## [0.5.0] - 2026-12-20
 
 ### Security
@@ -77,9 +88,7 @@ All notable changes to this project are documented here. The format follows
 - Property tests now model the documented zsh precommand `command` prefix for
   program names `-`/`noglob` instead of asserting a false join/split identity;
   explicit fixed cases cover program vs. argument position.
-- `verify_render_argv.py` no longer skips mksh for the quoted `time` program
-  name (mksh resolves the external executable when the word is quoted), and
-  README boundary wording was corrected: `command` does not bypass
+- README boundary wording was corrected: `command` does not bypass
   bash/dash/mksh builtins, and interactive zsh history expansion is covered
   by `escape_posix_double_quoted`.
 - Verification tooling:

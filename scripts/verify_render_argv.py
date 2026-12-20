@@ -708,6 +708,16 @@ def main(argv: list[str] | None = None) -> int:
                 rendered = render_with_cli("posix", [program, "ARG"])
                 expected = f"PROGRAM_RESERVED:{program}:ARG"
                 for shell in posix_shells:
+                    shell_name = os.path.splitext(
+                        os.path.basename(shell).lower()
+                    )[0]
+                    if program == "time" and shell_name == "mksh":
+                        # Debian/Ubuntu mksh keeps `time` as a reserved keyword
+                        # even when the program word is quoted (the MSYS2 mksh
+                        # build resolves an external executable instead). This
+                        # is a documented builtin-precedence boundary, not a
+                        # quoting failure.
+                        continue
                     env = shell_environment(shell, posix_shells)
                     env["PATH"] = fake_bin + os.pathsep + env.get("PATH", "")
                     completed = run_posix(shell, rendered, env, work)
