@@ -28,8 +28,12 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from verify_against_shell import CORPUS, run_cli  # noqa: E402
-from verify_posix_shells import candidate_shells, shell_environment  # noqa: E402
+from verify_against_shell import CORPUS, powershell_probe_definition, run_cli  # noqa: E402
+from verify_posix_shells import (  # noqa: E402
+    candidate_shells,
+    shell_command,
+    shell_environment,
+)
 
 
 def run_cli_raw(args: list[str]) -> subprocess.CompletedProcess:
@@ -170,6 +174,7 @@ def run_ps(
     script_body: str,
     env: dict[str, str],
     native_passing: str | None = None,
+    cwd: str | None = None,
 ) -> subprocess.CompletedProcess:
     prefix = ""
     if native_passing:
@@ -180,7 +185,9 @@ def run_ps(
         command.extend(["-ExecutionPolicy", "Bypass"])
     command.extend(["-File", path])
     try:
-        return subprocess.run(command, capture_output=True, env=env, timeout=120)
+        return subprocess.run(
+            command, capture_output=True, env=env, cwd=cwd, timeout=120
+        )
     finally:
         os.unlink(path)
 
@@ -189,7 +196,11 @@ def run_posix(shell: str, body: str, env: dict[str, str], cwd: str) -> subproces
     path = write_temp(".sh", "#!/bin/sh\n" + body + "\n")
     try:
         return subprocess.run(
-            [shell, path], capture_output=True, env=env, cwd=cwd, timeout=120
+            shell_command(shell, path),
+            capture_output=True,
+            env=env,
+            cwd=cwd,
+            timeout=120,
         )
     finally:
         os.unlink(path)
@@ -422,18 +433,7 @@ def main(argv: list[str] | None = None) -> int:
         #    probe, so Windows PowerShell 5.1 native marshaling is not involved.
         if not powershells:
             print("SKIP [PowerShell checks] no powershell.exe/pwsh found")
-        ps_probe = (
-            "function __shellwords_render_probe {\n"
-            "  param([Parameter(ValueFromRemainingArguments = $true)][object[]] $rest)\n"
-            "  if ($null -eq $rest) { $rest = @() }\n"
-            "  Write-Output ('COUNT=' + $rest.Count)\n"
-            "  foreach ($item in $rest) {\n"
-            "    if ($null -eq $item) { $item = '' }\n"
-            "    if (-not ($item -is [string])) { Write-Output ('TYPE=' + $item.GetType().FullName); exit 3 }\n"
-            "    Write-Output ([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($item)))\n"
-            "  }\n"
-            "}\n"
-        )
+        ps_probe = powershell_probe_definition("__shellwords_render_probe")
         ps_language_line = render_with_cli(
             "powershell", ["__shellwords_render_probe", *language_values]
         )
@@ -942,6 +942,53 @@ def main(argv: list[str] | None = None) -> int:
                     fail(f"redirect powershell via {label}", f"rendered={rendered!r} data={data!r} untouched={untouched} stdout={completed.stdout!r} stderr={completed.stderr[:200]!r}")
                 else:
                     print(f"OK   [redirect powershell via {label}]")
+            # A leading `~` is expanded by PowerShell even inside single
+            # quotes and with Out-File -LiteralPath. Verify the rendered `./~`
+            # form writes a literal relative `~` path and never the home dir.
+            tilde_name = f"shellwords-tilde-probe-{os.getpid()}.txt"
+            suffix = 0
+            home_dir = os.path.expanduser("~")
+            while os.path.exists(os.path.join(home_dir, tilde_name)):
+                suffix += 1
+                tilde_name = f"shellwords-tilde-probe-{os.getpid()}-{suffix}.txt"
+            tilde_dir = os.path.join(work, "~")
+            os.makedirs(tilde_dir, exist_ok=True)
+            for native in (False, True):
+                rendered = render_with_cli(
+                    "powershell",
+                    [sys.executable, dump, "HELLO"],
+                    native=native,
+                    redirect="~/" + tilde_name,
+                )
+                for label, ps_exe in powershells:
+                    literal_file = os.path.join(tilde_dir, tilde_name)
+                    home_file = os.path.join(home_dir, tilde_name)
+                    for path in (literal_file, home_file):
+                        try:
+                            os.unlink(path)
+                        except OSError:
+                            pass
+                    completed = run_ps(
+                        ps_exe, rendered + "\n", os.environ.copy(), cwd=work
+                    )
+                    try:
+                        data = json.loads(read_text_auto(literal_file))
+                    except (OSError, ValueError):
+                        data = None
+                    home_touched = os.path.exists(home_file)
+                    for path in (literal_file, home_file):
+                        try:
+                            os.unlink(path)
+                        except OSError:
+                            pass
+                    mode = "native" if native else "language"
+                    if completed.returncode != 0 or completed.stdout.strip() or data != ["HELLO"] or home_touched:
+                        fail(
+                            f"redirect powershell tilde via {label} [{mode}]",
+                            f"rendered={rendered!r} data={data!r} home_touched={home_touched} stdout={completed.stdout!r} stderr={completed.stderr[:200]!r}",
+                        )
+                    else:
+                        print(f"OK   [redirect powershell tilde via {label} [{mode}]]")
             # Native renderer redirect smoke uses a normal path.
             native_redirect = os.path.join(work, "native out.txt")
             rendered = render_with_cli(

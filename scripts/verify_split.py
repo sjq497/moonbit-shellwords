@@ -33,6 +33,7 @@ from verify_against_shell import ROOT  # noqa: E402
 from verify_posix_shells import (  # noqa: E402
     candidate_shells,
     missing_required_shells,
+    shell_command,
     shell_environment,
 )
 
@@ -151,7 +152,10 @@ def run_shell_oracle(shell: str, shells: list[str], cases: list[tuple[int, str]]
         handle.write("\n".join(lines) + "\n")
         handle.close()
         completed = subprocess.run(
-            [shell, handle.name], capture_output=True, env=env, timeout=180
+            shell_command(shell, handle.name),
+            capture_output=True,
+            env=env,
+            timeout=180,
         )
     finally:
         try:

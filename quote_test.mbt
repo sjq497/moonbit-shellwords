@@ -68,6 +68,35 @@ test "quote_posix_mixed" {
 }
 
 ///|
+test "quote_fish: bare safe words and single-quote escaping" {
+  assert_eq(@shellwords.quote_fish("hello"), "hello")
+  assert_eq(
+    @shellwords.quote_fish("a-b_c.d/e:f,g@h+i=j"),
+    "a-b_c.d/e:f,g@h+i=j",
+  )
+  assert_eq(@shellwords.quote_fish(""), "''")
+  assert_eq(@shellwords.quote_fish("hello world"), "'hello world'")
+  assert_eq(@shellwords.quote_fish("it's"), "'it\\'s'")
+  // Fish single quotes only recognise \\' and \\\\ escapes; every backslash
+  // must be doubled, including a trailing one before the closing quote.
+  assert_eq(@shellwords.quote_fish("a\\b"), "'a\\\\b'")
+  assert_eq(@shellwords.quote_fish("a\\"), "'a\\\\'")
+  assert_eq(@shellwords.quote_fish("a\\'b"), "'a\\\\\\'b'")
+  // Fish expansion and syntax characters are always quoted.
+  assert_eq(@shellwords.quote_fish("$HOME"), "'$HOME'")
+  assert_eq(@shellwords.quote_fish("(cmd)"), "'(cmd)'")
+  assert_eq(@shellwords.quote_fish("~"), "'~'")
+  assert_eq(@shellwords.quote_fish("%self"), "'%self'")
+  assert_eq(@shellwords.quote_fish("a*b"), "'a*b'")
+  assert_eq(@shellwords.quote_fish("{a,b}"), "'{a,b}'")
+  assert_eq(@shellwords.quote_fish("a;b"), "'a;b'")
+  assert_eq(@shellwords.quote_fish("a#b"), "'a#b'")
+  assert_eq(@shellwords.quote_fish("a=b"), "a=b")
+  assert_eq(@shellwords.quote_fish("a\nb"), "'a\nb'")
+  assert_eq(@shellwords.quote_fish_always("hello"), "'hello'")
+}
+
+///|
 test "escape_posix_double_quoted" {
   assert_eq(@shellwords.escape_posix_double_quoted("plain"), "plain")
   assert_eq(@shellwords.escape_posix_double_quoted("a\"b"), "a\\\"b")

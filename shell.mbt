@@ -10,15 +10,19 @@ pub(all) enum Shell {
   Cmd
   /// Windows PowerShell 5.1 and PowerShell 7+ (language-level quoting).
   PowerShell
+  /// Fish shell (Linux, macOS, WSL and MSYS2).
+  Fish
 }
 
 ///|
-/// The canonical, lowercase name of the dialect (`posix`, `cmd`, `powershell`).
+/// The canonical, lowercase name of the dialect (`posix`, `cmd`, `powershell`,
+/// `fish`).
 pub fn Shell::name(self : Shell) -> String {
   match self {
     Posix => "posix"
     Cmd => "cmd"
     PowerShell => "powershell"
+    Fish => "fish"
   }
 }
 
@@ -43,6 +47,8 @@ pub(all) enum ShellProfile {
   Ksh
   /// MirBSD Korn shell.
   Mksh
+  /// Fish shell (Linux, macOS, WSL and MSYS2).
+  Fish
   /// Git for Windows Bash / MSYS2 MinGW environment.
   GitBash
   /// Generic MSYS2 environment (UCRT64, CLANG64, MSYS).
@@ -112,6 +118,7 @@ pub fn ShellProfile::name(self : ShellProfile) -> String {
     Zsh => "zsh"
     Ksh => "ksh"
     Mksh => "mksh"
+    Fish => "fish"
     GitBash => "git-bash"
     Msys2 => "msys2"
     Cmd => "cmd"
@@ -127,6 +134,7 @@ pub fn ShellProfile::family(self : ShellProfile) -> Shell {
     Sh | Bash | Dash | Zsh | Ksh | Mksh | GitBash | Msys2 => Posix
     Cmd => Cmd
     PowerShell5 | Pwsh7 => PowerShell
+    Fish => Fish
   }
 }
 
@@ -192,6 +200,7 @@ fn profile_alias(token : String, path_style : Bool) -> ShellProfile? {
     "zsh" => Some(Zsh)
     "ksh" | "ksh93" => Some(Ksh)
     "mksh" => Some(Mksh)
+    "fish" => Some(Fish)
     // Shell-specific executable names that are safe in path/`.exe` form.
     "git-bash" | "git bash" | "gitbash" => Some(GitBash)
     "msys" | "msys2" | "ucrt64" | "clang64" | "clangarm64" => Some(Msys2)
@@ -236,7 +245,20 @@ pub fn ShellProfile::parse(text : String) -> ShellProfile? {
 ///|
 /// All concrete profiles, in documentation order.
 pub fn all_profiles() -> Array[ShellProfile] {
-  [Sh, Bash, Dash, Zsh, Ksh, Mksh, GitBash, Msys2, Cmd, PowerShell5, Pwsh7]
+  [
+    Sh,
+    Bash,
+    Dash,
+    Zsh,
+    Ksh,
+    Mksh,
+    Fish,
+    GitBash,
+    Msys2,
+    Cmd,
+    PowerShell5,
+    Pwsh7,
+  ]
 }
 
 ///|
@@ -264,8 +286,9 @@ fn has_exe_suffix(text : String) -> Bool {
 /// are resolved through [`ShellProfile::parse`], so both parsers agree on every
 /// alias and path form. `Shell::parse` additionally keeps the family-only bare
 /// aliases `posix`/`shell`, `win`/`windows` and `ps`/`ps1`. Path and `.exe`
-/// inputs only match unambiguous executable names, so `/usr/bin/ps`, `ps.exe`
-/// and `win.exe` are not mistaken for shell families.
+/// inputs only match unambiguous executable names, so `/bin/posix`,
+/// `posix.exe`, `/usr/bin/ps`, `ps.exe` and `win.exe` are rejected by both
+/// parsers.
 pub fn Shell::parse(text : String) -> Shell? {
   match ShellProfile::parse(text) {
     Some(profile) => Some(profile.family())
@@ -273,10 +296,7 @@ pub fn Shell::parse(text : String) -> Shell? {
       let raw = text.trim().to_owned()
       let token = normalize_shell_token(raw)
       if has_path_separator(raw) || has_exe_suffix(raw) {
-        match token {
-          "posix" => Some(Posix)
-          _ => None
-        }
+        None
       } else {
         match token {
           "posix" | "shell" => Some(Posix)
@@ -304,7 +324,7 @@ pub fn Shell::supports_batch(self : Shell) -> Bool {
 ///|
 /// All dialects, in documentation order.
 pub fn all_shells() -> Array[Shell] {
-  [Posix, Cmd, PowerShell]
+  [Posix, Cmd, PowerShell, Fish]
 }
 
 ///|
@@ -317,6 +337,7 @@ pub fn Shell::quote(self : Shell, value : String) -> String {
     Posix => quote_posix(value)
     Cmd => quote_cmd(value)
     PowerShell => quote_powershell(value)
+    Fish => quote_fish(value)
   }
 }
 

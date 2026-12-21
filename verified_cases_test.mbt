@@ -611,6 +611,20 @@ let verified_cases : Array[VerifiedCase] = [
     cmd: "\"https://example.test/?a=1&&b=2\"",
     powershell_checked: true,
   },
+  {
+    input: "trailing ",
+    posix: "'trailing '",
+    powershell: "'trailing '",
+    cmd: "trailing ",
+    powershell_checked: true,
+  },
+  {
+    input: "trailing　",
+    posix: "'trailing　'",
+    powershell: "'trailing　'",
+    cmd: "trailing　",
+    powershell_checked: true,
+  },
 ]
 
 ///|

@@ -50,6 +50,27 @@ test "split: unquoted line breaks cannot merge two commands" {
     @shellwords.split_with("echo a\n# note\nnext", comments=true).unwrap_err().position,
     6,
   )
+  // A lone backslash at EOF after a line break is a trailing escape, not a
+  // second-command token; escaped non-newline characters still start a command.
+  let trailing_after_break = @shellwords.split("echo a\n\\").unwrap_err()
+  assert_eq(trailing_after_break.kind, @shellwords.TrailingEscape)
+  assert_eq(trailing_after_break.position, 7)
+  let trailing_after_comment = @shellwords.split_with(
+    "echo a\n# note\n\\",
+    comments=true,
+  ).unwrap_err()
+  assert_eq(trailing_after_comment.kind, @shellwords.TrailingEscape)
+  assert_eq(trailing_after_comment.position, 14)
+  let trailing_after_continuation = @shellwords.split("echo a\n\\\n\\").unwrap_err()
+  assert_eq(trailing_after_continuation.kind, @shellwords.TrailingEscape)
+  assert_eq(trailing_after_continuation.position, 9)
+  assert_eq(
+    @shellwords.split("echo a\n\\x").unwrap_err().kind,
+    @shellwords.UnsupportedOperator,
+  )
+  let trailing_emoji = @shellwords.split("🍣 a\n\\").unwrap_err()
+  assert_eq(trailing_emoji.kind, @shellwords.TrailingEscape)
+  assert_eq(trailing_emoji.position, 5)
   // A newline inside quotes or after a backslash is data/continuation, not a
   // command boundary.
   assert_eq(@shellwords.split("echo 'a\nb'").unwrap(), ["echo", "a\nb"])

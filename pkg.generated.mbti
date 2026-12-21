@@ -18,6 +18,10 @@ pub fn quote_cmd_batch(String) -> String
 
 pub fn quote_create_process(String) -> String
 
+pub fn quote_fish(String) -> String
+
+pub fn quote_fish_always(String) -> String
+
 pub fn quote_posix(String) -> String
 
 pub fn quote_posix_always(String) -> String
@@ -80,6 +84,7 @@ pub(all) enum Shell {
   Posix
   Cmd
   PowerShell
+  Fish
 }
 pub fn Shell::join(Self, Array[String]) -> String
 pub fn Shell::join_args(Self, Array[String]) -> String
@@ -98,6 +103,7 @@ pub(all) enum ShellProfile {
   Zsh
   Ksh
   Mksh
+  Fish
   GitBash
   Msys2
   Cmd

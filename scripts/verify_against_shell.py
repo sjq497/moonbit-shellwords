@@ -191,6 +191,9 @@ CORPUS = [
     "x&&Set-Content",
     'a"b&&c',
     "https://example.test/?a=1&&b=2",
+    # Trailing Unicode spaces must survive CLI line trimming in the cmd oracle.
+    "trailing\u00a0",
+    "trailing\u3000",
 ]
 
 
@@ -250,7 +253,7 @@ def quote_cmd_lexical(values: list[str]) -> list[str]:
             continue
         line = run_cli(
             "render", "--shell", "cmd", "--", "__shellwords_probe__", value
-        ).strip()
+        ).rstrip("\r\n")
         prefix = "__shellwords_probe__ "
         if not line.startswith(prefix):
             raise SystemExit(f"unexpected render output for {value!r}: {line!r}")
@@ -357,6 +360,13 @@ __shellwords_probe <QUOTED>
 """
 
 
+def powershell_probe_definition(function_name: str) -> str:
+    """Return the shared PowerShell probe function without its final call."""
+    text = POWERSHELL_PROBE.replace("__shellwords_probe", function_name)
+    marker = function_name + " <QUOTED>"
+    return text.rsplit(marker, 1)[0]
+
+
 def powershell_roundtrip(quoted: str, shell_executable: str) -> list[str] | None:
     """Return the PowerShell parameters bound for ``quoted``.
 
@@ -367,7 +377,10 @@ def powershell_roundtrip(quoted: str, shell_executable: str) -> list[str] | None
     """
     script = _write_script(
         ".ps1",
-        POWERSHELL_PROBE.replace("<QUOTED>", quoted),
+        powershell_probe_definition("__shellwords_probe")
+        + "__shellwords_probe "
+        + quoted
+        + "\n",
         # Windows PowerShell 5.1 only reads UTF-8 script files when they start
         # with a byte order mark.
         encoding="utf-8-sig",

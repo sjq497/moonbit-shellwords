@@ -130,13 +130,24 @@ pub fn split_with(
         seen_command = true
       }
       let step = if crlf { 2 } else { 1 }
-      if (c == '\n' || crlf) &&
-        seen_command &&
-        has_more_command_tokens(chars, i + step, allow_comments) {
-        // An unquoted line break ends a simple command. Another non-blank,
-        // non-comment token after it starts a second command; report the line
-        // break rather than silently merging both command lines into one argv.
-        return Err({ kind: UnsupportedOperator, position: offsets[i], })
+      if c == '\n' || crlf {
+        if seen_command {
+          match
+            has_more_command_tokens(chars, i + step, allow_comments, offsets) {
+            Ok(true) =>
+              // An unquoted line break ends a simple command. Another
+              // non-blank, non-comment token after it starts a second command;
+              // report the line break rather than silently merging both
+              // command lines into one argv.
+              return Err({ kind: UnsupportedOperator, position: offsets[i], })
+            Err(position) =>
+              // The continuation is only blank/comment lines followed by a
+              // lone backslash at EOF: that is a trailing escape, not a second
+              // command token.
+              return Err({ kind: TrailingEscape, position, })
+            Ok(false) => ()
+          }
+        }
       }
       i = i + step
     } else if allow_comments && c == '#' && !in_word {
@@ -252,17 +263,19 @@ pub fn split_with(
 }
 
 ///|
-/// Whether any non-blank, non-comment token remains at or after `start`.
+/// Classify what remains after an unquoted line break.
 ///
-/// Used by the simple-command boundary check after an unquoted newline.
-/// Leading/trailing blank lines, CRLF blank lines and (when enabled)
-/// comment-only lines are ignored; every other character starts another
-/// command token.
+/// Returns `Ok(false)` when only blank lines, line continuations and (when
+/// enabled) comment lines remain, `Ok(true)` when another command token
+/// starts, and `Err(offset)` when the only non-blank construct left is a lone
+/// trailing backslash at EOF. Leading/trailing blank lines, CRLF blank lines
+/// and comment-only lines are ignored.
 fn has_more_command_tokens(
   chars : Array[Char],
   start : Int32,
   allow_comments : Bool,
-) -> Bool {
+  offsets : Array[Int32],
+) -> Result[Bool, Int32] {
   let len = chars.length()
   let mut i = start
   while i < len {
@@ -271,25 +284,30 @@ fn has_more_command_tokens(
       i = i + 1
     } else if c == '\r' && i + 1 < len && chars[i + 1] == '\n' {
       i = i + 2
-    } else if c == '\\' && i + 1 < len && chars[i + 1] == '\n' {
-      // A line continuation on an otherwise blank continuation line does not
-      // start a second command.
-      i = i + 2
-    } else if c == '\\' &&
-      i + 2 < len &&
-      chars[i + 1] == '\r' &&
-      chars[i + 2] == '\n' {
-      i = i + 3
+    } else if c == '\\' {
+      if i + 1 >= len {
+        return Err(offsets[i])
+      }
+      if chars[i + 1] == '\n' {
+        // A line continuation on an otherwise blank continuation line does
+        // not start a second command.
+        i = i + 2
+      } else if chars[i + 1] == '\r' && i + 2 < len && chars[i + 2] == '\n' {
+        i = i + 3
+      } else {
+        // Escaped non-newline character starts a real second-command token.
+        return Ok(true)
+      }
     } else if allow_comments && c == '#' {
       // A comment starts at the beginning of a token after the line break.
       while i < len && chars[i] != '\n' {
         i = i + 1
       }
     } else {
-      return true
+      return Ok(true)
     }
   }
-  false
+  Ok(false)
 }
 
 ///|

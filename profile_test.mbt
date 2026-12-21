@@ -2,7 +2,7 @@
 
 ///|
 test "profile: concrete profiles map to quoting families" {
-  assert_eq(@shellwords.all_profiles().length(), 11)
+  assert_eq(@shellwords.all_profiles().length(), 12)
   // Every profile round-trips through its canonical name and exposes
   // capabilities consistent with its quoting family.
   for profile in @shellwords.all_profiles() {
@@ -40,7 +40,20 @@ test "profile: concrete profiles map to quoting families" {
     @shellwords.ShellProfile::parse("Windows PowerShell 5.1"),
     Some(@shellwords.ShellProfile::PowerShell5),
   )
-  assert_eq(@shellwords.ShellProfile::parse("fish"), None)
+  let fish = @shellwords.ShellProfile::parse("fish").unwrap()
+  assert_eq(fish.name(), "fish")
+  assert_eq(fish.family(), @shellwords.Shell::Fish)
+  assert_eq(fish.supports_native(), false)
+  assert_eq(fish.supports_batch(), false)
+  assert_eq(
+    @shellwords.ShellProfile::parse("/usr/bin/fish"),
+    Some(@shellwords.ShellProfile::Fish),
+  )
+  assert_eq(
+    @shellwords.ShellProfile::parse("fish.exe"),
+    Some(@shellwords.ShellProfile::Fish),
+  )
+  assert_eq(@shellwords.ShellProfile::parse("nu"), None)
 }
 
 ///|
@@ -129,6 +142,7 @@ test "profile: shell parser accepts paths and concrete aliases" {
     @shellwords.Shell::parse("git-bash"),
     Some(@shellwords.Shell::Posix),
   )
+  assert_eq(@shellwords.Shell::parse("fish"), Some(@shellwords.Shell::Fish))
   assert_eq(
     @shellwords.Shell::parse("powershell5"),
     Some(@shellwords.Shell::PowerShell),
@@ -172,10 +186,8 @@ test "profile: shell parser accepts paths and concrete aliases" {
     Some(@shellwords.ShellProfile::PowerShell5),
   )
   assert_eq(@shellwords.Shell::parse("posix"), Some(@shellwords.Shell::Posix))
-  assert_eq(
-    @shellwords.Shell::parse("/bin/posix"),
-    Some(@shellwords.Shell::Posix),
-  )
+  assert_eq(@shellwords.Shell::parse("/bin/posix"), None)
+  assert_eq(@shellwords.Shell::parse("posix.exe"), None)
   assert_eq(@shellwords.Shell::parse("windows"), Some(@shellwords.Shell::Cmd))
   assert_eq(@shellwords.Shell::parse("ps"), Some(@shellwords.Shell::PowerShell))
   // Path-style profile parsing accepts every unambiguous POSIX executable
@@ -245,6 +257,8 @@ test "profile: shell parser accepts paths and concrete aliases" {
   assert_eq(@shellwords.Shell::PowerShell.supports_native(), true)
   assert_eq(@shellwords.Shell::Cmd.supports_batch(), true)
   assert_eq(@shellwords.Shell::Posix.supports_native(), false)
+  assert_eq(@shellwords.Shell::Fish.supports_native(), false)
+  assert_eq(@shellwords.Shell::Fish.supports_batch(), false)
 }
 
 ///|

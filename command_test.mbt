@@ -43,10 +43,12 @@ test "shell: names and parsing" {
   assert_eq(@shellwords.Shell::Posix.name(), "posix")
   assert_eq(@shellwords.Shell::Cmd.name(), "cmd")
   assert_eq(@shellwords.Shell::PowerShell.name(), "powershell")
+  assert_eq(@shellwords.Shell::Fish.name(), "fish")
   assert_eq(@shellwords.all_shells(), [
     @shellwords.Shell::Posix,
     @shellwords.Shell::Cmd,
     @shellwords.Shell::PowerShell,
+    @shellwords.Shell::Fish,
   ])
 }
 
@@ -59,7 +61,8 @@ test "shell: parse accepts aliases" {
     @shellwords.Shell::parse("pwsh"),
     Some(@shellwords.Shell::PowerShell),
   )
-  assert_eq(@shellwords.Shell::parse("fish"), None)
+  assert_eq(@shellwords.Shell::parse("fish"), Some(@shellwords.Shell::Fish))
+  assert_eq(@shellwords.Shell::parse("nu"), None)
 }
 
 ///|
@@ -80,6 +83,41 @@ test "shell: quote and join dispatch" {
   assert_eq(@shellwords.Shell::Cmd.join(["if", "x"]), "\"if\" x")
   assert_eq(@shellwords.Shell::PowerShell.join(["if", "x"]), "& 'if' x")
   assert_eq(@shellwords.Shell::PowerShell.join_args(["if", "-n"]), "if '-n'")
+  assert_eq(
+    @shellwords.Shell::Fish.join(["git", "status", "a b"]),
+    "git status 'a b'",
+  )
+  // Fish keywords are routed through `env` so an external program with that
+  // name is not mistaken for Fish syntax even though quoting alone does not
+  // suppress keyword recognition in Fish.
+  assert_eq(@shellwords.Shell::Fish.join(["if", "x"]), "env 'if' x")
+  // Quoting does not stop Fish from treating `!` as the negation keyword.
+  assert_eq(
+    @shellwords.Shell::Fish.join(["!", "echo", "PWNED"]),
+    "env '!' echo PWNED",
+  )
+  // Fish 4 accepts `NAME=value command`; an assignment-shaped program word
+  // must be quoted so it is not consumed as an assignment prefix.
+  assert_eq(
+    @shellwords.Shell::Fish.join(["a=b", "sh", "-c", "echo PWNED"]),
+    "'a=b' sh -c 'echo PWNED'",
+  )
+  // Code-executing Fish builtins must not source/evaluate arguments supplied
+  // through the argv renderer.
+  assert_eq(@shellwords.Shell::Fish.join([".", "pwn.fish"]), "env '.' pwn.fish")
+  assert_eq(
+    @shellwords.Shell::Fish.join(["source", "pwn.fish"]),
+    "env 'source' pwn.fish",
+  )
+  assert_eq(
+    @shellwords.Shell::Fish.join(["eval", "echo PWNED"]),
+    "env 'eval' 'echo PWNED'",
+  )
+  assert_eq(
+    @shellwords.Shell::Fish.join(["time", "--version"]),
+    "env 'time' --version",
+  )
+  assert_eq(@shellwords.Shell::Fish.join_args(["if", "a b"]), "if 'a b'")
 }
 
 ///|
@@ -250,6 +288,23 @@ test "command: render_redirect quotes the target" {
     .arg("HELLO")
     .render_redirect(@shellwords.Shell::PowerShell, "a*b.txt"),
     "& 'Write-Output' HELLO | Out-File -LiteralPath 'a*b.txt'",
+  )
+  // PowerShell expands a leading `~` even inside single quotes and
+  // `Out-File -LiteralPath`, so the renderer prefixes `./` to keep the target
+  // a literal relative path instead of writing into the home directory.
+  assert_eq(
+    cmd.render_redirect(@shellwords.Shell::PowerShell, "~/out.txt"),
+    "& 'moon' test > './~/out.txt'",
+  )
+  assert_eq(
+    @shellwords.Command::new("Write-Output")
+    .arg("HELLO")
+    .render_redirect(@shellwords.Shell::PowerShell, "~/a[b].txt"),
+    "& 'Write-Output' HELLO | Out-File -LiteralPath './~/a[b].txt'",
+  )
+  assert_eq(
+    cmd.render_redirect(@shellwords.Shell::Fish, "out file.log"),
+    "moon test > 'out file.log'",
   )
 }
 
@@ -490,6 +545,57 @@ test "command: raw CreateProcess rendering" {
     "python",
   )
   assert_eq(@shellwords.Command::new("python").render_create_process_args(), "")
+}
+
+///|
+test "command: Fish rendering and checked modes" {
+  let cmd = @shellwords.Command::new("python").arg("a b").arg("it's")
+  assert_eq(cmd.render(@shellwords.Shell::Fish), "python 'a b' 'it\\'s'")
+  assert_eq(
+    cmd.try_render_mode(
+      @shellwords.Shell::Fish,
+      @shellwords.RenderMode::Language,
+      redirect="~/out.txt",
+    ),
+    Ok("python 'a b' 'it\\'s' > '~/out.txt'"),
+  )
+  assert_eq(
+    cmd.try_render_mode(@shellwords.Shell::Fish, @shellwords.RenderMode::Native),
+    Err(
+      @shellwords.RenderError::UnsupportedMode(
+        @shellwords.RenderMode::Native,
+        @shellwords.Shell::Fish,
+      ),
+    ),
+  )
+  assert_eq(
+    cmd.try_render_mode(@shellwords.Shell::Fish, @shellwords.RenderMode::Batch),
+    Err(
+      @shellwords.RenderError::UnsupportedMode(
+        @shellwords.RenderMode::Batch,
+        @shellwords.Shell::Fish,
+      ),
+    ),
+  )
+  assert_eq(
+    @shellwords.Command::new("time")
+    .arg("--version")
+    .render(@shellwords.Shell::Fish),
+    "env 'time' --version",
+  )
+  assert_eq(
+    @shellwords.Shell::Fish.try_join(["git", "a\u{0}"]),
+    Err(@shellwords.NulInArgument(0)),
+  )
+  // Checked native PowerShell rendering applies the same literal `~` rule.
+  assert_eq(
+    @shellwords.Command::new("moon").try_render_mode(
+      @shellwords.Shell::PowerShell,
+      @shellwords.RenderMode::Native,
+      redirect="~",
+    ),
+    Ok("& 'moon' > './~'"),
+  )
 }
 
 ///|

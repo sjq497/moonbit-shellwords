@@ -4,6 +4,66 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-21
+
+### Added
+
+- Added a fourth quoting family, `Shell::Fish`, and concrete `ShellProfile::Fish`
+  support for Fish on Linux, macOS, WSL and MSYS2. Fish values use conservative
+  single-quoting with `\'`/`\\` escaping; `quote_fish`, `quote_fish_always`,
+  `Command::render(Fish)`, `Command::render_profile(Fish)`, redirects,
+  `try_join`, `Shell::parse("fish")`, `/usr/bin/fish`, `fish.exe`, CLI
+  `--shell fish` and `--all` / `--all --json` output are supported.
+- Fish program-position hardening: keywords and keyword-like/code-executing
+  builtins (`!`, `if`, `time`, `command`, `builtin`, `exec`, `.`, `source`,
+  `eval`, ...) are routed through `env 'name'` so an argv program resolves as an
+  external executable instead of Fish syntax or evaluated code; assignment-shaped
+  program words (Fish 4 `NAME=value command`) are single-quoted so they cannot
+  turn into assignment prefixes.
+- Added `scripts/verify_fish.py` (real Fish 4.0.2 oracle covering the 86-value
+  corpus, `render` argv, hostile program names, keyword programs and literal
+  `~` redirects) and wired it into the Linux CI job after installing `fish`.
+- Added trailing NBSP (`U+00A0`) and ideographic space (`U+3000`) to the shared
+  quoting corpus and regenerated `verified_cases_test.mbt` (86 values).
+
+### Fixed
+
+- PowerShell redirect targets beginning with `~` previously expanded to the
+  user's home directory even when single-quoted and even with
+  `Out-File -LiteralPath`. `powershell_redirect_suffix` now prefixes plain
+  relative `~` paths with `./` (`'./~/out.txt'`) so `>` and `-LiteralPath`
+  write the literal relative path; provider-qualified paths retain provider
+  semantics and are documented as such.
+- `split("echo a\n\\")` (a lone backslash at EOF after blank/comment/continuation
+  lines) now reports `TrailingEscape` at the backslash instead of
+  `UnsupportedOperator` at the earlier line break. Escaped non-newline tokens
+  after a break still report `UnsupportedOperator`.
+- `Shell::parse` no longer accepts path-style family-only aliases such as
+  `/bin/posix` or `posix.exe`; only bare `posix`/`shell` remain family aliases,
+  matching `ShellProfile::parse` and the documented path/`.exe` contract.
+- `quote_cmd_lexical` in `verify_against_shell.py` now strips only CR/LF from
+  rendered CLI lines instead of Python `.strip()`, preserving trailing Unicode
+  spaces in cmd values.
+- POSIX shell verification now isolates the oracle from developer startup files
+  and exported shell options (`BASH_ENV`, `ENV`, `ZDOTDIR`, `SHELLOPTS`,
+  `BASHOPTS`, `POSIXLY_CORRECT`, bash `--noprofile --norc`, zsh `-f`), and
+  `verify_render_argv.py` shares the PowerShell probe definition with
+  `verify_against_shell.py`.
+- Consolidated the CLI's cmd CR/LF and U+001A diagnostics into shared helpers so
+  `quote`, `join` and `render` cannot drift.
+
+### Changed
+
+- Split the PowerShell native-argument marshaling and literal redirect helpers
+  out of `render.mbt` into `powershell_native.mbt`; `render.mbt` now owns the
+  generic program-position, cmd/batch, raw CreateProcess and checked rendering
+  layers.
+- CLI `Target` capability checks delegate to the resolved shell family, removing
+  duplicated profile/family branches.
+- Module total is now 96 tests (78 library + 18 CLI); library line coverage
+  remains 100%. Version bumped to 0.6.0; README, CLI help, generated interface
+  and CI updated for four quoting families.
+
 ## [0.5.1] - 2026-12-20
 
 ### Fixed

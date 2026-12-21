@@ -58,7 +58,7 @@ test "cli: options stop at the first positional" {
 ///|
 test "cli: --shell needs a known value" {
   assert_eq(parse_error(["--shell"]), "--shell needs a value")
-  assert_eq(parse_error(["--shell", "fish"]), "unknown shell: fish")
+  assert_eq(parse_error(["--shell", "nu"]), "unknown shell: nu")
 }
 
 ///|
@@ -378,8 +378,8 @@ test "cli: --shell=NAME and --redirect=PATH forms" {
   assert_eq(parse_error(["--shell", ""]), "--shell needs a value")
   assert_eq(parse_error(["--shell", "   "]), "--shell needs a value")
   assert_eq(parse_error(["--shell=   "]), "--shell needs a value")
-  assert_eq(parse_error(["--shell", " fish "]), "unknown shell: fish")
-  assert_eq(parse_error(["--shell= fish "]), "unknown shell: fish")
+  assert_eq(parse_error(["--shell", " nu "]), "unknown shell: nu")
+  assert_eq(parse_error(["--shell= nu "]), "unknown shell: nu")
   assert_eq(parse_error(["--redirect="]), "--redirect needs a non-empty path")
   assert_eq(parse_error(["--shell", "--json"]), "--shell needs a value")
   assert_eq(
@@ -478,7 +478,7 @@ test "cli: JSON output paths" {
   let all_json = run_text(["quote", "--all", "--json", "a b"], env)
   assert_eq(
     all_json.stdout,
-    "{\"posix\": [\"'a b'\"], \"cmd\": [\"\\\"a b\\\"\"], \"powershell\": [\"'a b'\"]}",
+    "{\"posix\": [\"'a b'\"], \"cmd\": [\"\\\"a b\\\"\"], \"powershell\": [\"'a b'\"], \"fish\": [\"'a b'\"]}",
   )
   let join_json = run_text(
     ["join", "--shell", "powershell", "--json", "if", "x"],
@@ -599,9 +599,9 @@ test "cli: JSON output paths" {
 ///|
 test "cli: missing shell, unknown shell and mode conflicts" {
   let env = test_env([])
-  let unknown = run_text(["quote", "--shell", "fish", "x"], env)
+  let unknown = run_text(["quote", "--shell", "nu", "x"], env)
   assert_eq(unknown.exit_code, 1)
-  assert_true(unknown.stderr.has_prefix("shellwords: unknown shell: fish"))
+  assert_true(unknown.stderr.has_prefix("shellwords: unknown shell: nu"))
 
   let native_posix = run_text(
     ["render", "--shell", "posix", "--native", "prog"],
@@ -764,13 +764,25 @@ test "cli: targets retain profile metadata and help is registry-driven" {
       msg="usage must list every profile",
     )
   }
-  match resolve_selector_text("fish", env) {
+  let fish = resolve_selector_text("fish", env).unwrap()
+  assert_eq(fish.name(), "fish")
+  assert_eq(fish.profile, Some(@lib.ShellProfile::Fish))
+  assert_eq(fish.supports_native(), false)
+  assert_eq(fish.supports_batch(), false)
+  assert_eq(run_text(["quote", "--shell", "fish", "a b"], env).stdout, "'a b'")
+  assert_eq(
+    run_text(["render", "--shell", "fish", "--", "if", "x"], env).stdout,
+    "env 'if' x",
+  )
+  match resolve_selector_text("nu", env) {
     Err(message) =>
       assert_true(
-        message.contains("pwsh7") && message.contains("fish"),
+        message.contains("pwsh7") &&
+        message.contains("fish") &&
+        message.contains("nu"),
         msg="unknown-shell error must list the registry and bad selector",
       )
-    Ok(_) => assert_true(false, msg="fish must not resolve to a target")
+    Ok(_) => assert_true(false, msg="nu must not resolve to a target")
   }
 }
 

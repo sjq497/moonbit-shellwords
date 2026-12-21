@@ -24,20 +24,17 @@ fn Target::name(self : Target) -> String {
 
 ///|
 /// Whether the target supports PowerShell native-executable rendering.
+///
+/// Profile capabilities are defined by their quoting family, so the resolved
+/// target delegates to the family after profile-aware parsing has selected it.
 fn Target::supports_native(self : Target) -> Bool {
-  match self.profile {
-    Some(profile) => profile.supports_native()
-    None => self.family.supports_native()
-  }
+  self.family.supports_native()
 }
 
 ///|
 /// Whether the target supports `.bat`/`.cmd` batch-file rendering.
 fn Target::supports_batch(self : Target) -> Bool {
-  match self.profile {
-    Some(profile) => profile.supports_batch()
-    None => self.family.supports_batch()
-  }
+  self.family.supports_batch()
 }
 
 ///|

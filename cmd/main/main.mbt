@@ -80,6 +80,44 @@ fn split_result(line : String, comments : Bool, json : Bool) -> CliResult {
 }
 
 ///|
+/// Shared diagnostics for values that cannot safely be emitted as a cmd.exe or
+/// batch command fragment by the line-oriented CLI.
+let cmd_line_break_message : String = "CR/LF is not representable in a cmd.exe command line"
+
+///|
+let cmd_ctrl_z_message : String = "U+001A is not representable in a batch file; for literal Ctrl-Z use the direct CreateProcess API instead of a shell fragment"
+
+///|
+fn contains_nul_byte(value : String) -> Bool {
+  for c in value {
+    if c.to_int() == 0 {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn contains_cmd_line_break_byte(value : String) -> Bool {
+  for c in value {
+    if c == '\n' || c == '\r' {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn contains_cmd_ctrl_z(value : String) -> Bool {
+  for c in value {
+    if c.to_int() == 0x1A {
+      return true
+    }
+  }
+  false
+}
+
+///|
 /// Why the CLI cannot safely print a quoted value: NUL cannot appear in an OS
 /// argv, CR/LF ends a cmd.exe command line even inside double quotes, and
 /// U+001A is a line/command separator in `.bat`/`.cmd` files. The CLI is used
@@ -87,26 +125,21 @@ fn split_result(line : String, comments : Bool, json : Bool) -> CliResult {
 /// fails closed on all three for cmd targets (and for the cmd column of
 /// `--all`).
 fn quote_unsupported_reason(value : String, shell : @lib.Shell?) -> String? {
-  for c in value {
-    if c.to_int() == 0 {
-      return Some("NUL is not representable in an OS command line")
-    }
+  if contains_nul_byte(value) {
+    return Some("NUL is not representable in an OS command line")
   }
   match shell {
-    Some(@lib.Shell::Cmd) =>
-      for c in value {
-        if c == '\n' || c == '\r' {
-          return Some("CR/LF is not representable in a cmd.exe command line")
-        }
-        if c.to_int() == 0x1A {
-          return Some(
-            "U+001A is not representable in a batch file; for literal Ctrl-Z use a direct CreateProcess API instead of a shell fragment",
-          )
-        }
+    Some(@lib.Shell::Cmd) => {
+      if contains_cmd_line_break_byte(value) {
+        return Some(cmd_line_break_message)
       }
-    _ => ()
+      if contains_cmd_ctrl_z(value) {
+        return Some(cmd_ctrl_z_message)
+      }
+      None
+    }
+    _ => None
   }
-  None
 }
 
 ///|
@@ -177,14 +210,11 @@ fn quote_output(
 /// U+001A is a line/command separator in `.bat`/`.cmd` files even though a
 /// direct cmd.exe command line can carry it literally.
 fn batch_control_reason(value : String) -> String? {
-  for c in value {
-    if c.to_int() == 0x1A {
-      return Some(
-        "U+001A is not representable in a batch file; for literal Ctrl-Z use a direct CreateProcess API instead of a shell fragment",
-      )
-    }
+  if contains_cmd_ctrl_z(value) {
+    Some(cmd_ctrl_z_message)
+  } else {
+    None
   }
-  None
 }
 
 ///|
@@ -263,22 +293,14 @@ fn render_output(
     // literally, but the CLI's output is a command fragment that may be pasted
     // into a .bat/.cmd file, where U+001A is a line/command separator.
     for value in values {
-      for c in value {
-        if c.to_int() == 0x1A {
-          return Err(
-            "U+001A is not representable in a batch file; use direct CreateProcess APIs for a literal Ctrl-Z",
-          )
-        }
+      if contains_cmd_ctrl_z(value) {
+        return Err(cmd_ctrl_z_message)
       }
     }
     match redirect {
       Some(path) =>
-        for c in path {
-          if c.to_int() == 0x1A {
-            return Err(
-              "U+001A is not representable in a batch file; use direct CreateProcess APIs for a literal Ctrl-Z",
-            )
-          }
+        if contains_cmd_ctrl_z(path) {
+          return Err(cmd_ctrl_z_message)
         }
       None => ()
     }

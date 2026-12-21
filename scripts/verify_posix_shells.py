@@ -204,7 +204,30 @@ def shell_environment(shell: str, all_shells: list[str]) -> dict[str, str]:
         if os.path.isdir(directory) and directory not in extra:
             extra.append(directory)
     env["PATH"] = os.pathsep.join(extra + [env.get("PATH", "")])
+    # Do not let the developer's startup files or exported shell options alter
+    # the oracle. Bash reads BASH_ENV for non-interactive scripts, and zsh
+    # reads .zshenv unless -f is passed; shell_command() also passes the
+    # appropriate no-profile flags.
+    for key in (
+        "BASH_ENV",
+        "ENV",
+        "ZDOTDIR",
+        "SHELLOPTS",
+        "BASHOPTS",
+        "POSIXLY_CORRECT",
+    ):
+        env.pop(key, None)
     return env
+
+
+def shell_command(shell: str, script: str) -> list[str]:
+    """Build a startup-file-isolated command line for one POSIX shell."""
+    base = os.path.splitext(os.path.basename(shell))[0].lower()
+    if base == "bash":
+        return [shell, "--noprofile", "--norc", script]
+    if base == "zsh":
+        return [shell, "-f", script]
+    return [shell, script]
 
 
 def roundtrip(
@@ -223,7 +246,10 @@ def roundtrip(
         )
         script.close()
         completed = subprocess.run(
-            [shell, script.name], capture_output=True, env=env, timeout=60
+            shell_command(shell, script.name),
+            capture_output=True,
+            env=env,
+            timeout=60,
         )
     finally:
         try:
