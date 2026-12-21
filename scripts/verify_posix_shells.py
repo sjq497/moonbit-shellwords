@@ -22,6 +22,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from shell_oracle_env import clean_shell_env, shell_command  # noqa: E402
 from verify_against_shell import CORPUS, is_wsl_launcher, quote_with_cli  # noqa: E402
 
 SHELL_NAMES = ["bash", "dash", "zsh", "ksh", "mksh", "sh"]
@@ -181,7 +182,11 @@ def shell_environment(shell: str, all_shells: list[str]) -> dict[str, str]:
     builds; mixing their PATH entries can shadow a shell's own tools (mksh in
     particular resolves external ``printf``).
     """
-    env = os.environ.copy()
+    # Do not let the developer's startup files or exported shell options alter
+    # the oracle. Bash reads BASH_ENV for non-interactive scripts, and zsh
+    # reads .zshenv unless -f is passed; shell_command() also passes the
+    # appropriate no-profile flags.
+    env = clean_shell_env()
     shell_dir = os.path.dirname(os.path.abspath(shell))
     extra: list[str] = [shell_dir] if os.path.isdir(shell_dir) else []
     candidates: list[str] = []
@@ -204,30 +209,7 @@ def shell_environment(shell: str, all_shells: list[str]) -> dict[str, str]:
         if os.path.isdir(directory) and directory not in extra:
             extra.append(directory)
     env["PATH"] = os.pathsep.join(extra + [env.get("PATH", "")])
-    # Do not let the developer's startup files or exported shell options alter
-    # the oracle. Bash reads BASH_ENV for non-interactive scripts, and zsh
-    # reads .zshenv unless -f is passed; shell_command() also passes the
-    # appropriate no-profile flags.
-    for key in (
-        "BASH_ENV",
-        "ENV",
-        "ZDOTDIR",
-        "SHELLOPTS",
-        "BASHOPTS",
-        "POSIXLY_CORRECT",
-    ):
-        env.pop(key, None)
     return env
-
-
-def shell_command(shell: str, script: str) -> list[str]:
-    """Build a startup-file-isolated command line for one POSIX shell."""
-    base = os.path.splitext(os.path.basename(shell))[0].lower()
-    if base == "bash":
-        return [shell, "--noprofile", "--norc", script]
-    if base == "zsh":
-        return [shell, "-f", script]
-    return [shell, script]
 
 
 def roundtrip(

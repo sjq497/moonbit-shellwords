@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Verify Fish quoting and rendering against a real Fish executable.
 
-The script checks three things with a real ``fish --no-config`` process:
+The script checks four things with a real ``fish --no-config`` process:
 
 1. every value in the shared corpus is quoted by the CLI and round-trips as
    exactly one Fish argument;
 2. ``render --shell fish`` produces an argv-exact command for a real Python
-   child process, including a literal ``~`` redirect target;
-3. keyword-shaped program names (``if``, ``time``, ...) are rendered through
-   ``env`` so Fish cannot interpret them as syntax.
+   child process;
+3. keyword-shaped, assignment-shaped and code-executing program names (``!``,
+   ``time``, ``a=b``, ``.``, ``source``, ``eval``, ...) cannot execute their
+   arguments;
+4. a literal ``~`` redirect target is written under the current directory
+   instead of expanding to the user's home directory.
 
 Usage (from the repository root):
 

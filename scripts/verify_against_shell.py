@@ -39,6 +39,8 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUTPUT = os.path.join(ROOT, "verified_cases_test.mbt")
 
+from shell_oracle_env import clean_shell_env, shell_command  # noqa: E402
+
 
 def is_wsl_launcher(path: str) -> bool:
     """Return True for the Windows WSL ``bash.exe`` shim (not a POSIX runtime).
@@ -322,13 +324,13 @@ def bash_roundtrip(quoted: str, shell_executable: str) -> bytes:
         "if [ \"$#\" -ne 1 ]; then echo \"ARGC=$#\" >&2; exit 3; fi\n"
         "printf %s \"$1\" | base64 | tr -d '\\n'\n",
     )
-    env = os.environ.copy()
+    env = clean_shell_env()
     if os.path.isfile(shell_executable):
         shell_dir = os.path.dirname(os.path.abspath(shell_executable))
         env["PATH"] = shell_dir + os.pathsep + env.get("PATH", "")
     try:
         completed = subprocess.run(
-            [shell_executable, script], capture_output=True, env=env
+            shell_command(shell_executable, script), capture_output=True, env=env
         )
     finally:
         os.unlink(script)

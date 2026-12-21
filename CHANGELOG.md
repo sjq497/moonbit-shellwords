@@ -4,6 +4,21 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.1] - 2026-12-21
+
+### Fixed
+
+- `scripts/verify_against_shell.py`'s main POSIX oracle now uses the shared
+  `scripts/shell_oracle_env.py` isolation helpers, clearing `BASH_ENV`, `ENV`,
+  `ZDOTDIR`, `SHELLOPTS`, `BASHOPTS` and `POSIXLY_CORRECT` and invoking bash
+  with `--noprofile --norc` (zsh with `-f`). This prevents developer startup
+  hooks from corrupting the verification oracle; `verify_posix_shells.py`,
+  `verify_split.py` and `verify_render_argv.py` reuse the same helpers.
+- README quick-start and CLI `join --all` examples now include the Fish output
+  lines added in 0.6.0.
+- `scripts/verify_fish.py`'s docstring now documents all four checks,
+  including the literal `~` redirect test.
+
 ## [0.6.0] - 2026-12-21
 
 ### Added

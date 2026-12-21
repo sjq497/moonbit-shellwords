@@ -51,7 +51,7 @@ moon add sjq497/shellwords
 
 ```moonbit
 import {
-  "sjq497/shellwords@0.6.0",
+  "sjq497/shellwords@0.6.1",
 }
 ```
 
@@ -78,6 +78,7 @@ argument      : it's a "test" $HOME `whoami`
 posix quoting: 'it'\''s a "test" $HOME `whoami`'
 cmd quoting: ^"it's^ a^ \^"test\^"^ $HOME^ `whoami`^"
 powershell quoting: 'it''s a "test" $HOME `whoami`'
+fish quoting: 'it\'s a "test" $HOME `whoami`'
 
 posix         : moon test --package 'my package'
 cmd.exe       : moon test --package "my package"
@@ -161,6 +162,7 @@ $ moon run cmd/main -- join --all rm -rf "my dir"
 posix: rm -rf 'my dir'
 cmd: rm -rf "my dir"
 powershell: & 'rm' '-rf' 'my dir'
+fish: rm -rf 'my dir'
 
 $ moon run cmd/main -- render --shell powershell -- if x
 & 'if' x
@@ -287,7 +289,7 @@ python scripts/verify_cmd_argv.py
 python scripts/verify_render_argv.py --require-posix --require-pwsh --require-powershell5 --require-cmd
 
 # 发布版本一致性（moon.mod / README / CHANGELOG / 可选 tag）
-python3 scripts/check_release.py --tag v0.6.0
+python3 scripts/check_release.py --tag v0.6.1
 ```
 
 ## 测试与覆盖率
@@ -331,6 +333,7 @@ CI（[`.github/workflows/ci.yml`](https://github.com/sjq497/moonbit-shellwords/b
 ├── scripts/verify_fish.py
 ├── scripts/verify_cmd_argv.py
 ├── scripts/verify_render_argv.py
+├── scripts/shell_oracle_env.py
 ├── scripts/check_release.py
 ├── verified_cases_test.mbt      # 由 verify_against_shell.py 生成，请勿手改
 └── .github/workflows/ci.yml     # 三系统测试、真实 shell 对拍、打包烟测
