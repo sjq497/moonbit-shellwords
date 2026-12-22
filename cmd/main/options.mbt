@@ -1,5 +1,5 @@
-// CLI option parsing and validation. Target resolution and `--shell auto`
-// environment detection live in target.mbt.
+// CLI option parsing and validation. Target resolution and explicit
+// `--shell auto` configuration live in target.mbt.
 
 ///|
 /// Build the help text from the canonical target registry so the displayed
@@ -13,20 +13,23 @@ fn build_usage() -> String {
     "  shellwords quote [-s|--shell <target>] [-a|--all] [--json] [--] <value>...",
     "  shellwords join  [-s|--shell <target>] [-a|--all] [--json] [--] <program> [arg]...",
     "  shellwords render [-s|--shell <target>] [--native|--batch] [-r|--redirect <path>] [--] <program> [arg]...",
+    "  shellwords init  [-s|--shell <target>]",
     "  shellwords help",
     "  shellwords <subcommand> --help|-h",
     "",
     "Targets:",
     "  " + supported_target_selectors(),
     "",
-    "`quote`, `join` and `render` need an explicit target: pass --shell, set",
-    "SHELLWORDS_SHELL, or use --shell auto. `--shell auto` is deliberately",
-    "fail-closed: it only recognizes a clean PowerShell environment whose",
-    "PSModulePath names PowerShell and carries no inherited PROMPT, MSYSTEM,",
-    "SHLVL or conflicting SHELL marker. It never guesses cmd.exe, Git Bash,",
-    "MSYS2, Fish or POSIX shells from inherited variables; pass --shell or set",
-    "SHELLWORDS_SHELL for those terminals. `--all` shows the four quoting",
-    "families (posix, cmd, powershell, fish) and cannot be combined with --shell.",
+    "`quote`, `join`, `render` and `init` need a target: pass --shell or set",
+    "SHELLWORDS_SHELL. `--shell auto` only reads SHELLWORDS_SHELL; it never",
+    "guesses from inherited environment variables (PSModulePath, PROMPT, SHELL,",
+    "SHLVL, MSYSTEM, ...), so it fails closed when SHELLWORDS_SHELL is unset.",
+    "`init --shell <target>` prints the setup line for that terminal: POSIX",
+    "`export`, Fish `set -gx`, cmd `set`, or PowerShell `$env:SHELLWORDS_SHELL`.",
+    "`--all` shows the four quoting families (posix, cmd, powershell, fish) and",
+    "cannot be combined with --shell. `powershell`/`powershell.exe` name the",
+    "Windows PowerShell 5.1 profile (with `powershell.exe`/`powershell5`); use",
+    "`powershell`/`ps` for the PowerShell family or `pwsh7` for PowerShell 7+.",
     "`quote` rejects NUL everywhere and cmd CR/LF (also in --all) like join/render.",
     "`render` prints one command line; `--native` requires a PowerShell target,",
     "`--batch` requires cmd, and `--redirect` appends output redirection.",
@@ -44,6 +47,8 @@ fn build_usage() -> String {
     "  shellwords join --shell zsh git commit -m \"hello world\"",
     "  shellwords render --shell powershell5 --native -- python -c \"print(1)\"",
     "  shellwords render --shell git-bash -- ls \"a b\"",
+    "  shellwords init --shell zsh",
+    "  shellwords init --shell pwsh7",
     "  shellwords quote --shell cmd -- -n",
     "  shellwords quote --all \"it's\"",
     "",
@@ -285,6 +290,27 @@ fn validate_flags(command : String, flags : Flags) -> Result[Unit, String] {
       }
       if flags.native && flags.batch {
         return Err("--batch and --native cannot be combined")
+      }
+    }
+    "init" => {
+      if flags.comments {
+        return Err("--comments is only valid for split")
+      }
+      if flags.all {
+        return Err("--all is not valid for init")
+      }
+      if flags.json {
+        return Err("--json is not valid for init")
+      }
+      if flags.native {
+        return Err("--native is only valid for render")
+      }
+      if flags.batch {
+        return Err("--batch is only valid for render")
+      }
+      match flags.redirect {
+        Some(_) => return Err("--redirect is only valid for render")
+        None => ()
       }
     }
     _ => ()

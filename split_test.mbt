@@ -300,3 +300,24 @@ test "split: every error kind has a description" {
     "unterminated single quote at offset 0",
   )
 }
+
+///|
+test "split: long trailing blank and comment tails are accepted" {
+  // Once the tail is known to contain no further command tokens, parsing must
+  // finish instead of rescanning the remaining lines at every newline.
+  let mut blank_tail = "echo a"
+  for i = 0; i < 4000; i = i + 1 {
+    blank_tail += "\n"
+  }
+  assert_eq(@shellwords.split(blank_tail).unwrap(), ["echo", "a"])
+  let mut comment_tail = "echo a"
+  for i = 0; i < 1000; i = i + 1 {
+    comment_tail += "\n# note"
+  }
+  assert_eq(@shellwords.split_with(comment_tail, comments=true).unwrap(), [
+    "echo", "a",
+  ])
+  // A trailing lone backslash after those blank lines is still an error.
+  let trailing = @shellwords.split("echo a\n\\")
+  assert_true(trailing is Err(_))
+}

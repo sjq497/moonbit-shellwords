@@ -271,16 +271,30 @@ fn is_fish_assignment_word(program : String) -> Bool {
 ///|
 /// `cmd.exe` syntax words that swallow the rest of the line or fail to parse
 /// when used as a bare command name. A leading `@` is cmd's command-echo
-/// suppression prefix and must also be quoted in the program position.
+/// suppression prefix, a leading `:` is a batch-file label (the command is
+/// silently skipped), and every `rem...` spelling (including `rem.x`, `rem+x`,
+/// `rem[x`, `rem]x`) is parsed by cmd.exe as the `rem` comment command. All
+/// must be quoted in program position.
 fn is_cmd_reserved_word(program : String) -> Bool {
   let chars = program.to_array()
-  if chars.length() > 0 && chars[0] == '@' {
+  if chars.length() > 0 && (chars[0] == '@' || chars[0] == ':') {
     return true
   }
-  match program.to_lower() {
-    "if" | "for" | "rem" => true
-    _ => false
-  }
+  let lower = program.to_lower()
+  lower == "if" || lower == "for" || lower.has_prefix("rem")
+}
+
+///|
+/// Whether a cmd.exe program word must be forced into quotes.
+///
+/// Besides syntax words, any program containing `/` needs quoting at command
+/// position: an unquoted relative forward-slash path such as `sub/tool.exe`
+/// is parsed by cmd.exe as program `sub` with switch `/tool.exe` (and can
+/// execute a decoy `sub.exe`), while `"sub/tool.exe"` runs the actual path.
+/// Windows file names cannot contain `/`, so every occurrence is a path
+/// separator (including `./`, `../`, `C:/...` and `//server/share/...`).
+fn is_cmd_program_word(program : String) -> Bool {
+  is_cmd_reserved_word(program) || program.contains("/")
 }
 
 ///|
@@ -303,14 +317,14 @@ fn render_program(shell : Shell, program : String) -> String {
         quote_posix(program)
       }
     Cmd =>
-      if is_cmd_reserved_word(program) {
+      if is_cmd_program_word(program) {
         // Must use the cmd-aware caret layer: MSVCRT-only quotes let an
         // embedded `"` end cmd's quoted region and expose `&` as a separator.
         quote_cmd_always(program)
       } else {
         quote_cmd(program)
       }
-    PowerShell => quote_powershell_always(program)
+    PowerShell => quote_powershell_always(powershell_literal_path(program))
     Fish =>
       if is_fish_external_forced(program) {
         "env " + quote_fish_always(program)
@@ -384,10 +398,16 @@ pub fn Command::render(self : Command, shell : Shell) -> String {
 }
 
 ///|
-/// Render the command for a concrete terminal profile.
+/// Render the command for a concrete terminal profile in language mode.
 ///
 /// This is a profile-first shorthand for `render(profile.family())`; it uses
-/// the same program-position, quoting and fail-closed cmd CR/LF rules.
+/// the same program-position, quoting and fail-closed cmd CR/LF rules. It is
+/// always the language-level renderer: for PowerShell native `.exe` arguments
+/// or `.bat`/`.cmd` batch percent escaping, use
+/// [`Command::try_render_profile`] with `RenderMode::Native` or
+/// `RenderMode::Batch` (or `try_render_mode`). `supports_native()` /
+/// `supports_batch()` only report that a mode exists for the profile's family,
+/// not that `render_profile` selects it automatically.
 pub fn Command::render_profile(
   self : Command,
   profile : ShellProfile,
@@ -601,6 +621,25 @@ pub fn Command::try_render_mode(
 }
 
 ///|
+/// Strict profile-first rendering: choose a concrete [`ShellProfile`] and an
+/// explicit [`RenderMode`], and reject values that cannot be represented
+/// safely.
+///
+/// This is the profile-aware form of [`Command::try_render_mode`]. It shares
+/// the same checks and error semantics, so `PowerShell5`/`Pwsh7` with
+/// `RenderMode::Native` use the cross-version native renderer and `Cmd` with
+/// `RenderMode::Batch` applies batch percent escaping. `render_profile` stays
+/// language-only for compatibility.
+pub fn Command::try_render_profile(
+  self : Command,
+  profile : ShellProfile,
+  mode : RenderMode,
+  redirect? : String,
+) -> Result[String, RenderError] {
+  self.try_render_mode(profile.family(), mode, redirect?)
+}
+
+///|
 /// Checked rendering API retained for compatibility: rejects U+0000, batch
 /// U+001A, and inputs outside the PowerShell native portability contract
 /// before producing a command line.
@@ -613,8 +652,10 @@ pub fn Command::try_render_mode(
 /// an output redirection using the same literal-path rules as
 /// `render_redirect`.
 ///
-/// New code with an explicit mode should use [`Command::try_render_mode`],
-/// which rejects mismatched shell/mode pairs instead of falling back.
+/// New code with an explicit mode should use [`Command::try_render_mode`] or
+/// [`Command::try_render_profile`], which reject mismatched shell/mode pairs
+/// instead of falling back; this compatibility entry keeps its historical
+/// ignore-irrelevant-flag behavior.
 pub fn Command::try_render(
   self : Command,
   shell : Shell,

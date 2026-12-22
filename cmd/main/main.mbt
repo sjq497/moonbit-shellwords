@@ -43,7 +43,7 @@ fn failure_result(message : String, exit_code : Int32) -> CliResult {
 ///|
 fn is_known_subcommand(command : String) -> Bool {
   match command {
-    "split" | "quote" | "join" | "render" => true
+    "split" | "quote" | "join" | "render" | "init" => true
     _ => false
   }
 }
@@ -312,13 +312,38 @@ fn render_output(
   } else {
     @lib.RenderMode::Language
   }
-  let result = match redirect {
-    Some(path) => command.try_render_mode(target.family, mode, redirect=path)
-    None => command.try_render_mode(target.family, mode)
+  let result = match target.profile {
+    Some(profile) =>
+      match redirect {
+        Some(path) => command.try_render_profile(profile, mode, redirect=path)
+        None => command.try_render_profile(profile, mode)
+      }
+    None =>
+      match redirect {
+        Some(path) =>
+          command.try_render_mode(target.family, mode, redirect=path)
+        None => command.try_render_mode(target.family, mode)
+      }
   }
   match result {
     Ok(line) => Ok(line)
     Err(error) => Err("\{error.describe()} (target: \{target.name()})")
+  }
+}
+
+///|
+/// Print the setup line that makes a terminal's target explicit through
+/// `SHELLWORDS_SHELL`. This is the supported replacement for environment
+/// guessing: users can add the line to their shell profile or evaluate it for
+/// the current session. `target.name()` is a canonical selector built only
+/// from library-controlled profile/family names, so no extra quoting is needed.
+fn init_output(target : Target) -> String {
+  let name = target.name()
+  match target.family {
+    @lib.Shell::Posix => "export SHELLWORDS_SHELL='" + name + "'"
+    @lib.Shell::Fish => "set -gx SHELLWORDS_SHELL " + name
+    @lib.Shell::Cmd => "set SHELLWORDS_SHELL=" + name
+    @lib.Shell::PowerShell => "$env:SHELLWORDS_SHELL = '" + name + "'"
   }
 }
 
@@ -385,6 +410,18 @@ fn dispatch_result(
         Ok(line) => success_result(line)
         Err(message) => failure_result(message, 1)
       }
+    }
+    "init" => {
+      if positional.length() > 0 {
+        return failure_result(
+          "init takes no positional arguments; pass --shell <target>", 1,
+        )
+      }
+      let resolved = match target {
+        Some(value) => value
+        None => return failure_result("init needs a resolved shell target", 1)
+      }
+      success_result(init_output(resolved))
     }
     _ => failure_result("unknown subcommand: " + command, 1)
   }

@@ -275,7 +275,13 @@ fn render_powershell_native_command(
   args : Array[String],
   redirect? : String,
 ) -> String {
-  let program_literal = quote_powershell_always(program)
+  // PowerShell does not expand `~` in command position: `& '~/tool.exe'`
+  // fails with CommandNotFoundException even when a literal `~` directory
+  // exists. Prefix `./` (as for redirect paths) so the program is a literal
+  // relative path and works consistently on PS5.1 and pwsh 7.
+  let program_literal = quote_powershell_always(
+    powershell_literal_path(program),
+  )
   if args.length() == 0 {
     let base = "& \{program_literal}"
     return match redirect {

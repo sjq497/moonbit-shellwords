@@ -49,9 +49,13 @@ pub(all) enum ShellProfile {
   Mksh
   /// Fish shell (Linux, macOS, WSL and MSYS2).
   Fish
-  /// Git for Windows Bash / MSYS2 MinGW environment.
+  /// Git for Windows Bash (MSYS2-based POSIX shell). When it launches native
+  /// Windows programs, MSYS2 may rewrite POSIX-looking path arguments unless
+  /// `MSYS2_ARG_CONV_EXCL` is set; quoting cannot prevent that host behavior.
   GitBash
-  /// Generic MSYS2 environment (UCRT64, CLANG64, MSYS).
+  /// MSYS2 POSIX shell environment (bash/zsh/ksh/mksh in UCRT64, CLANG64 or
+  /// MSYS). MSYS2 is a host environment, not a Fish dialect: use [`Fish`] for
+  /// MSYS2 Fish, where keyword and backslash quoting rules differ.
   Msys2
   /// Windows `cmd.exe`.
   Cmd
@@ -139,13 +143,21 @@ pub fn ShellProfile::family(self : ShellProfile) -> Shell {
 }
 
 ///|
-/// Whether this profile has a PowerShell native-executable renderer.
+/// Whether this profile's family has a PowerShell native-executable renderer.
+///
+/// This is a capability check only: `Command::render_profile` always renders
+/// language mode. Select `RenderMode::Native` explicitly with
+/// `Command::try_render_profile` or `Command::try_render_mode`.
 pub fn ShellProfile::supports_native(self : ShellProfile) -> Bool {
   self.family() == PowerShell
 }
 
 ///|
-/// Whether this profile supports `.bat`/`.cmd` batch-file rendering.
+/// Whether this profile's family supports `.bat`/`.cmd` batch-file rendering.
+///
+/// This is a capability check only: `Command::render_profile` always renders
+/// language mode. Select `RenderMode::Batch` explicitly with
+/// `Command::try_render_profile` or `Command::try_render_mode`.
 pub fn ShellProfile::supports_batch(self : ShellProfile) -> Bool {
   self.family() == Cmd
 }
@@ -205,8 +217,11 @@ fn profile_alias(token : String, path_style : Bool) -> ShellProfile? {
     "git-bash" | "git bash" | "gitbash" => Some(GitBash)
     "msys" | "msys2" | "ucrt64" | "clang64" | "clangarm64" => Some(Msys2)
     "cmd" => Some(Cmd)
-    "powershell"
-    | "powershell5"
+    // Bare `powershell` is the PowerShell family alias (see `Shell::parse`);
+    // `powershell.exe` and `/path/to/powershell` name the Windows PowerShell
+    // 5.1 executable, while `powershell5`/`powershell5.1` are explicit aliases.
+    "powershell" => if path_style { Some(PowerShell5) } else { None }
+    "powershell5"
     | "powershell5.1"
     | "powershell 5"
     | "powershell 5.1"
@@ -285,7 +300,9 @@ fn has_exe_suffix(text : String) -> Bool {
 /// `C:\Program Files\PowerShell\7\pwsh.exe`) and family aliases. Profile names
 /// are resolved through [`ShellProfile::parse`], so both parsers agree on every
 /// alias and path form. `Shell::parse` additionally keeps the family-only bare
-/// aliases `posix`/`shell`, `win`/`windows` and `ps`/`ps1`. Path and `.exe`
+/// aliases `posix`/`shell`, `powershell`, `win`/`windows` and `ps`/`ps1`.
+/// Bare `powershell` is the family alias; `powershell.exe`, `/path/powershell`
+/// and `powershell5` are the PowerShell 5.1 profile. Path and `.exe`
 /// inputs only match unambiguous executable names, so `/bin/posix`,
 /// `posix.exe`, `/usr/bin/ps`, `ps.exe` and `win.exe` are rejected by both
 /// parsers.
@@ -301,7 +318,7 @@ pub fn Shell::parse(text : String) -> Shell? {
         match token {
           "posix" | "shell" => Some(Posix)
           "windows" | "win" => Some(Cmd)
-          "ps" | "ps1" => Some(PowerShell)
+          "powershell" | "ps" | "ps1" => Some(PowerShell)
           _ => None
         }
       }

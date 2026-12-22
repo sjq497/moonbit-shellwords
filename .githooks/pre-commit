@@ -16,5 +16,9 @@ if ! git diff --quiet -- .; then
   echo "moon fmt/moon info changed files; stage the formatted result and retry" >&2
   exit 1
 fi
+if git status --porcelain --untracked-files=all | grep -E '^\?\? .*\.mbti$' >/dev/null; then
+  echo "moon info created an untracked .mbti interface; stage it and retry" >&2
+  exit 1
+fi
 moon check --deny-warn
 moon test --target wasm

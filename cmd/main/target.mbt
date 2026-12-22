@@ -1,9 +1,16 @@
-// Shell target resolution and environment-based `--shell auto` detection.
+// Shell target resolution.
 //
 // Option parsing lives in options.mbt; this file owns the shell metadata that
 // turns a validated selector into a concrete target. Keeping it separate makes
 // the CLI pipeline `parse flags -> validate -> resolve target -> execute` clear
 // and lets target/capability helpers evolve without growing the option parser.
+//
+// `--shell auto` is intentionally not an environment-sniffing heuristic. A
+// child shell can inherit every PowerShell-looking variable (PSModulePath and
+// friends) from its parent, and several POSIX shells (Fish, dash, ksh, mksh)
+// export no reliable marker of their own. Guessing from inherited variables
+// therefore misquotes commands in those shells. `auto` only reads the explicit
+// SHELLWORDS_SHELL selector; without it, resolution fails closed.
 
 ///|
 /// A resolved shell target: its quoting family plus the concrete profile when
@@ -44,7 +51,7 @@ fn Target::from_profile(profile : @lib.ShellProfile) -> Target {
 }
 
 ///|
-/// Build a target for a family-only selector (`posix`, `windows`, ...).
+/// Build a target for a family-only selector (`posix`, `ps`, ...).
 fn Target::from_family(family : @lib.Shell) -> Target {
   { family, profile: None, }
 }
@@ -65,88 +72,44 @@ fn supported_target_selectors() -> String {
 }
 
 ///|
-/// Case-insensitive substring test used by environment heuristics.
-fn contains_case_insensitive(text : String, needle : String) -> Bool {
-  text.to_lower().contains(needle.to_lower())
-}
-
-///|
-/// Best-effort profile detection from environment variables.
-///
-/// Auto detection is deliberately **fail-closed** and only recognizes a
-/// PowerShell family when `PSModulePath` positively names PowerShell and no
-/// live-shell marker can have been inherited from a different shell:
-///
-/// * `PROMPT` (even a whitespace-only prompt) marks a cmd.exe environment;
-///   PowerShell launched from cmd inherits it, so it is ambiguous.
-/// * `MSYSTEM` and `SHLVL` mark POSIX/MSYS shells; PowerShell launched from
-///   Git Bash/MSYS2 or a bare `usr/bin/bash.exe` inherits them.
-/// * `SHELL` is inherited by PowerShell on POSIX; only a value that itself
-///   names pwsh agrees with the PowerShell module path.
-/// * Empty, whitespace-only or unrecognised `PSModulePath` values are not
-///   evidence of PowerShell. A PowerShell session that clears `PSModulePath`
-///   therefore fails closed instead of being mistaken for cmd.exe or POSIX.
-///
-/// Cmd.exe, Git Bash, MSYS2 and POSIX shells are intentionally **not**
-/// inferred from inherited variables: a child PowerShell can inherit every
-/// one of their markers while clearing its own. Callers in those terminals
-/// must pass `--shell <target>` or set `SHELLWORDS_SHELL`.
-fn detect_profile_from_env(env : EnvSnapshot) -> @lib.ShellProfile? {
-  let module_path = match env.get_trimmed_nonempty("PSModulePath") {
-    Some(value) => value
-    None => return None
-  }
-  if env.has_key("PROMPT") ||
-    env.get_trimmed_nonempty("MSYSTEM") is Some(_) ||
-    env.get_trimmed_nonempty("SHLVL") is Some(_) {
-    return None
-  }
-  match env.get_trimmed_nonempty("SHELL") {
-    Some(shell_path) =>
-      match @lib.ShellProfile::parse(shell_path) {
-        Some(@lib.ShellProfile::Pwsh7) => ()
-        _ => return None
-      }
-    None => ()
-  }
-  let module_has_pwsh7 = contains_case_insensitive(
-      module_path, "program files\\powershell\\",
-    ) ||
-    contains_case_insensitive(module_path, "microsoft.powershell") ||
-    contains_case_insensitive(module_path, "/powershell/7")
-  let module_has_windows_powershell = contains_case_insensitive(
-    module_path, "windowspowershell",
-  )
-  let module_has_powershell = contains_case_insensitive(
-    module_path, "powershell",
-  )
-  if env.windows {
-    if module_has_pwsh7 {
-      Some(@lib.ShellProfile::Pwsh7)
-    } else if module_has_windows_powershell {
-      Some(@lib.ShellProfile::PowerShell5)
-    } else {
-      None
-    }
-  } else if module_has_powershell {
-    Some(@lib.ShellProfile::Pwsh7)
-  } else {
-    None
-  }
-}
-
-///|
 fn unknown_shell_error(selector : String) -> String {
   "unknown shell: \{selector} (expected \{supported_target_selectors()})"
 }
 
 ///|
-fn auto_detect_target(env : EnvSnapshot) -> Result[Target, String] {
-  match detect_profile_from_env(env) {
+/// Resolve a concrete profile, family alias or executable path (never `auto`).
+fn resolve_non_auto_selector(selector : String) -> Result[Target, String] {
+  match @lib.ShellProfile::parse(selector) {
     Some(profile) => Ok(Target::from_profile(profile))
     None =>
+      match @lib.Shell::parse(selector) {
+        Some(family) => Ok(Target::from_family(family))
+        None => Err(unknown_shell_error(selector))
+      }
+  }
+}
+
+///|
+/// Resolve `auto` from the explicit `SHELLWORDS_SHELL` selector only.
+///
+/// Inherited environment variables such as `PSModulePath`, `PROMPT`, `SHELL`,
+/// `SHLVL` or `MSYSTEM` are never used as positive evidence of the current
+/// shell: a child shell can inherit all of them while being a different shell
+/// entirely. This keeps `auto` fail-closed in cmd, Git Bash, MSYS2, zsh,
+/// Fish and other POSIX shells.
+fn resolve_auto_target(env : EnvSnapshot) -> Result[Target, String] {
+  match env.get_trimmed_nonempty("SHELLWORDS_SHELL") {
+    Some(value) =>
+      if value.to_lower() == "auto" {
+        Err(
+          "SHELLWORDS_SHELL cannot be `auto`; set a concrete target such as zsh, fish, cmd, powershell5 or pwsh7",
+        )
+      } else {
+        resolve_non_auto_selector(value)
+      }
+    None =>
       Err(
-        "cannot detect the current shell from the environment (auto only recognizes a clean PowerShell environment via PSModulePath); pass --shell <target> or set SHELLWORDS_SHELL",
+        "cannot auto-detect the current shell: --shell auto only reads SHELLWORDS_SHELL and never guesses from inherited environment variables; pass --shell <target> or set SHELLWORDS_SHELL",
       )
   }
 }
@@ -162,16 +125,9 @@ fn resolve_selector_text(
     return Err("empty shell selector")
   }
   if trimmed.to_lower() == "auto" {
-    return auto_detect_target(env)
+    return resolve_auto_target(env)
   }
-  match @lib.ShellProfile::parse(trimmed) {
-    Some(profile) => Ok(Target::from_profile(profile))
-    None =>
-      match @lib.Shell::parse(trimmed) {
-        Some(family) => Ok(Target::from_family(family))
-        None => Err(unknown_shell_error(trimmed))
-      }
-  }
+  resolve_non_auto_selector(trimmed)
 }
 
 ///|
@@ -189,7 +145,7 @@ fn resolve_target(
         Some(value) => value
         None =>
           return Err(
-            "missing --shell (pass --shell <target>, set SHELLWORDS_SHELL, or use --shell auto)",
+            "missing --shell (pass --shell <target> or set SHELLWORDS_SHELL)",
           )
       }
   }
@@ -215,18 +171,20 @@ fn resolve_command_target(
           Err(message) => Err(message)
         }
       }
-    "render" => {
+    "render" | "init" => {
       let target = match resolve_target(flags.shell, env) {
         Ok(target) => target
         Err(message) => return Err(message)
       }
-      if flags.native && !target.supports_native() {
-        return Err(
-          "--native requires a PowerShell target (powershell, powershell5 or pwsh7)",
-        )
-      }
-      if flags.batch && !target.supports_batch() {
-        return Err("--batch requires --shell cmd")
+      if command == "render" {
+        if flags.native && !target.supports_native() {
+          return Err(
+            "--native requires a PowerShell target (powershell, powershell5 or pwsh7)",
+          )
+        }
+        if flags.batch && !target.supports_batch() {
+          return Err("--batch requires --shell cmd")
+        }
       }
       Ok(Some(target))
     }

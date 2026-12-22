@@ -145,7 +145,12 @@ pub fn split_with(
               // lone backslash at EOF: that is a trailing escape, not a second
               // command token.
               return Err({ kind: TrailingEscape, position, })
-            Ok(false) => ()
+            Ok(false) =>
+              // Nothing but blank lines, comments and line continuations
+              // remains. Every word has already been pushed, so finish now:
+              // rescanning the same tail at each following newline would make
+              // `a\n\n\n...` quadratic in the input length.
+              return Ok(words)
           }
         }
       }

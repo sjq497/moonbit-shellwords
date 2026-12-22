@@ -79,10 +79,11 @@ def run_cmd(quoted_args: list[str], dump_script: str, redirect: str | None = Non
     )
     if redirect is not None:
         inner += " > " + subprocess.list2cmdline([redirect])
-    # `cmd /c ""prog" args"` is the documented form that survives a quoted
-    # executable path; a bare `cmd /c "..."` would strip the quotes and hand the
-    # metacharacters back to cmd's parser.
-    command_line = 'cmd.exe /c "' + inner + '"'
+    # `cmd /d /c ""prog" args"` disables AutoRun registry commands (which can
+    # otherwise pollute the oracle) and is the documented form that survives a
+    # quoted executable path; a bare `cmd /c "..."` would strip the quotes and
+    # hand the metacharacters back to cmd's parser.
+    command_line = 'cmd.exe /d /c "' + inner + '"'
     return subprocess.run(command_line, capture_output=True)
 
 

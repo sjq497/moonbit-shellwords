@@ -613,17 +613,27 @@ test "cli: missing shell, unknown shell and mode conflicts" {
       "shellwords: --native requires a PowerShell target",
     ),
   )
-  // Auto detection now only succeeds for a clean PowerShell environment, so
-  // `--native` is compatible with that resolved target.
+  // `--shell auto` resolves only an explicit SHELLWORDS_SHELL selector, so
+  // `--native` is compatible with the resolved PowerShell target.
   let native_auto = run_text(
+    ["render", "--shell", "auto", "--native", "prog", "x"],
+    test_env([("SHELLWORDS_SHELL", "pwsh7")]),
+  )
+  assert_eq(native_auto.exit_code, 0)
+  assert_true(native_auto.stdout.contains("PSNativeCommandArgumentPassing"))
+  let auto_without_env = run_text(
     ["render", "--shell", "auto", "--native", "prog", "x"],
     test_env([
       ("OS", "Windows_NT"),
       ("PSModulePath", "C:\\Program Files\\PowerShell\\7\\Modules"),
     ]),
   )
-  assert_eq(native_auto.exit_code, 0)
-  assert_true(native_auto.stdout.contains("PSNativeCommandArgumentPassing"))
+  assert_eq(auto_without_env.exit_code, 1)
+  assert_true(
+    auto_without_env.stderr.has_prefix(
+      "shellwords: cannot auto-detect the current shell",
+    ),
+  )
   let batch_posix = run_text(
     ["render", "--shell", "zsh", "--batch", "prog"],
     env,
@@ -744,6 +754,13 @@ test "cli: targets retain profile metadata and help is registry-driven" {
   assert_eq(family_target.family, @lib.Shell::PowerShell)
   assert_eq(family_target.profile, None)
   assert_eq(family_target.supports_native(), true)
+  let bare_powershell = resolve_selector_text("powershell", env).unwrap()
+  assert_eq(bare_powershell.name(), "powershell")
+  assert_eq(bare_powershell.family, @lib.Shell::PowerShell)
+  assert_eq(bare_powershell.profile, None)
+  let powershell_exe = resolve_selector_text("powershell.exe", env).unwrap()
+  assert_eq(powershell_exe.name(), "powershell5")
+  assert_eq(powershell_exe.profile, Some(@lib.ShellProfile::PowerShell5))
   let zsh = resolve_selector_text("/usr/bin/zsh", env).unwrap()
   assert_eq(zsh.name(), "zsh")
   assert_eq(zsh.family, @lib.Shell::Posix)
@@ -787,309 +804,142 @@ test "cli: targets retain profile metadata and help is registry-driven" {
 }
 
 ///|
-test "cli: env snapshot keeps raw presence and platform case rules" {
+test "cli: env snapshot keeps platform case rules" {
   let posix = test_raw_env([
     ("OS", "Linux"),
-    ("PROMPT", " "),
-    ("PSModulePath", "   "),
+    ("SHELLWORDS_SHELL", "cmd"),
+    ("shellwords_shell", "zsh"),
   ])
-  assert_eq(posix.has_key("PROMPT"), true)
-  assert_eq(posix.has_key("prompt"), false)
-  assert_eq(posix.get_trimmed_nonempty("PSModulePath"), None)
-  assert_eq(posix.get_trimmed_nonempty("PROMPT"), None)
+  assert_eq(posix.get("SHELLWORDS_SHELL"), Some("cmd"))
+  assert_eq(posix.get("shellwords_shell"), Some("zsh"))
+  assert_eq(posix.get("SHELLWORDS_SHELL"), Some("cmd"))
+  assert_eq(posix.get_trimmed_nonempty("SHELLWORDS_SHELL"), Some("cmd"))
+  assert_eq(posix.get_trimmed_nonempty("MISSING"), None)
   let windows = test_raw_env([
     ("OS", "Windows_NT"),
-    ("Prompt", " "),
+    ("shellwords_shell", "  cmd  "),
     ("psmodulepath", "C:\\Custom"),
   ])
-  assert_eq(windows.has_key("PROMPT"), true)
+  assert_eq(windows.get("SHELLWORDS_SHELL"), Some("  cmd  "))
+  assert_eq(windows.get_trimmed_nonempty("SHELLWORDS_SHELL"), Some("cmd"))
+  assert_eq(windows.get_trimmed_nonempty("psmodulepath"), Some("C:\\Custom"))
   assert_eq(windows.get("PSModulePath"), Some("C:\\Custom"))
-  assert_eq(windows.get_trimmed_nonempty("prompt"), None)
-  assert_eq(windows.has_key("prompt"), true)
   let empty = EnvSnapshot::from_map(Map([]))
-  assert_eq(empty.has_key("PROMPT"), false)
-  assert_eq(empty.get("SHELL"), None)
+  assert_eq(empty.get("SHELLWORDS_SHELL"), None)
+  assert_eq(empty.get_trimmed_nonempty("SHELLWORDS_SHELL"), None)
 }
 
 ///|
-test "cli: environment auto detection covers supported terminals" {
-  // Auto detection only recognizes a clean PowerShell environment. Shell
-  // markers that a child process can inherit (SHELL, MSYSTEM, PROMPT, SHLVL)
-  // are never sufficient evidence on their own, so a bare POSIX SHELL fails
-  // closed instead of being guessed.
-  assert_eq(
-    detect_profile_from_env(test_env([("SHELL", "/usr/bin/zsh")])),
-    None,
-  )
-  // PowerShell launched from bash/zsh on POSIX keeps SHELL but adds its own
-  // PSModulePath; both are plausible parents, so auto detection fails closed.
-  assert_eq(
-    detect_profile_from_env(
-      test_env([
-        ("SHELL", "/bin/bash"),
-        ("PSModulePath", "/opt/microsoft/powershell/7/Modules"),
-      ]),
-    ),
-    None,
-  )
-  assert_eq(
-    detect_profile_from_env(
-      test_env([
-        ("SHELL", "C:\\Program Files\\Git\\bin\\bash.exe"),
-        ("MSYSTEM", "MINGW64"),
-      ]),
-    ),
-    None,
-  )
-  assert_eq(
-    detect_profile_from_env(
-      test_env([("MSYSTEM", "UCRT64"), ("OS", "Windows_NT")]),
-    ),
-    None,
-  )
-  // cmd.exe with PROMPT and a WindowsPowerShell-only module path is
-  // ambiguous: a cmd launched from PowerShell 5.1 and a PowerShell 5.1
-  // launched from cmd produce the same signals, so auto fails closed.
-  assert_eq(
-    detect_profile_from_env(
-      test_env([
-        ("OS", "Windows_NT"),
-        ("PROMPT", "$P$G"),
-        ("PSModulePath", "C:\\Program Files\\WindowsPowerShell\\Modules"),
-        ("COMSPEC", "C:\\Windows\\System32\\cmd.exe"),
-      ]),
-    ),
-    None,
-  )
-  // A standard Windows installation sets a machine-wide WindowsPowerShell
-  // PSModulePath. A clean cmd.exe and a PowerShell 5.1 launched from cmd then
-  // have identical environment signals, so auto detection must fail closed.
-  assert_eq(
-    detect_profile_from_env(
-      test_env([
-        ("OS", "Windows_NT"),
-        ("PROMPT", "$P$G"),
-        (
-          "PSModulePath", "C:\\Program Files\\WindowsPowerShell\\Modules;C:\\Windows\\system32\\WindowsPowerShell\\v1.0\\Modules",
-        ),
-        ("COMSPEC", "C:\\Windows\\System32\\cmd.exe"),
-      ]),
-    ),
-    None,
-  )
-  // Without a PowerShell module path, PROMPT/COMSPEC alone are not enough to
-  // prove cmd.exe: PowerShell launched from cmd or a bare usr/bin/bash.exe can
-  // carry the same inherited markers. Auto fails closed for cmd.exe.
-  assert_eq(
-    detect_profile_from_env(
-      test_env([
-        ("OS", "Windows_NT"),
-        ("PROMPT", "$P$G"),
-        ("COMSPEC", "C:\\Windows\\System32\\cmd.exe"),
-      ]),
-    ),
-    None,
-  )
-  assert_eq(
-    detect_profile_from_env(
-      test_env([
-        ("OS", "Windows_NT"),
-        ("PSModulePath", "C:\\Program Files\\WindowsPowerShell\\Modules"),
-      ]),
-    ),
-    Some(@lib.ShellProfile::PowerShell5),
-  )
-  assert_eq(
-    detect_profile_from_env(
-      test_env([
-        ("OS", "Windows_NT"),
-        ("PSModulePath", "C:\\Program Files\\PowerShell\\7\\Modules"),
-      ]),
-    ),
-    Some(@lib.ShellProfile::Pwsh7),
-  )
-  assert_eq(detect_profile_from_env(test_env([])), None)
-  // Nested-shell conflicts fail closed instead of guessing a quoting dialect.
-  // cmd.exe launched from pwsh inherits a PowerShell 7 module path while still
-  // exporting PROMPT; pwsh launched from cmd sees the same environment.
-  assert_eq(
-    detect_profile_from_env(
-      test_env([
-        ("OS", "Windows_NT"),
-        ("PROMPT", "$P$G"),
-        ("PSModulePath", "C:\\Program Files\\PowerShell\\Modules"),
-      ]),
-    ),
-    None,
-  )
-  // Git Bash launched from PowerShell inherits PSModulePath; refuse to guess.
-  assert_eq(
-    detect_profile_from_env(
-      test_env([
-        ("MSYSTEM", "MINGW64"),
-        ("SHELL", "/usr/bin/bash"),
-        ("PSModulePath", "C:\\Program Files\\PowerShell\\Modules"),
-      ]),
-    ),
-    None,
-  )
-  // PowerShell 5.1 launched from Git Bash keeps MSYSTEM/SHELL and adds (or
-  // inherits) a WindowsPowerShell module path. This must fail closed instead of
-  // guessing Git Bash and emitting POSIX quoting for a PowerShell process.
-  assert_eq(
-    detect_profile_from_env(
-      test_env([
-        ("OS", "Windows_NT"),
-        ("MSYSTEM", "MINGW64"),
-        ("SHELL", "C:\\Program Files\\Git\\usr\\bin\\bash.exe"),
-        (
-          "PSModulePath", "C:\\Program Files\\WindowsPowerShell\\Modules;C:\\Windows\\system32\\WindowsPowerShell\\v1.0\\Modules",
-        ),
-      ]),
-    ),
-    None,
-  )
-  // Custom module paths do not contain the word "powershell"; the presence of
-  // PSModulePath alone must still make the nested environment fail closed.
-  let custom_module_paths : Array[Array[(String, String)]] = [
+test "cli: --shell auto uses explicit SHELLWORDS_SHELL only" {
+  // Inherited PowerShell-looking variables must never make auto pick a
+  // dialect: child shells (Fish, dash, ksh, mksh, ...) inherit them all.
+  let inherited_cases : Array[Array[(String, String)]] = [
     [
-      ("OS", "Windows_NT"),
-      ("MSYSTEM", "MINGW64"),
-      ("SHELL", "C:\\Program Files\\Git\\usr\\bin\\bash.exe"),
-      ("PSModulePath", "C:\\CustomModules"),
-    ],
-    [
-      ("OS", "Linux"),
-      ("SHELL", "/bin/bash"),
-      ("PSModulePath", "/opt/custom/modules"),
-    ],
-    [
-      ("OS", "Windows_NT"),
-      ("COMSPEC", "C:\\Windows\\System32\\cmd.exe"),
-      ("PSModulePath", "C:\\CustomModules"),
-    ],
-  ]
-  for entries in custom_module_paths {
-    assert_eq(detect_profile_from_env(test_env(entries)), None)
-  }
-  // A POSIX SHELL plus cmd's PROMPT is a mixed environment and must fail closed.
-  assert_eq(
-    detect_profile_from_env(
-      test_env([("SHELL", "/usr/bin/bash"), ("PROMPT", "$P$G")]),
-    ),
-    None,
-  )
-  // POSIX shells are not inferred from SHELL: a PowerShell child on POSIX
-  // inherits SHELL and can clear PSModulePath. Fail closed and require an
-  // explicit --shell / SHELLWORDS_SHELL.
-  assert_eq(
-    detect_profile_from_env(test_env([("OS", "Linux"), ("SHELL", "/bin/bash")])),
-    None,
-  )
-  // Linux bash launched from pwsh inherits PSModulePath; ambiguous, fail closed.
-  assert_eq(
-    detect_profile_from_env(
-      test_env([
-        ("OS", "Linux"),
-        ("SHELL", "/bin/bash"),
-        ("PSModulePath", "/opt/microsoft/powershell/7/Modules"),
-      ]),
-    ),
-    None,
-  )
-  // On Linux/macOS a pwsh-only module path with no SHELL still identifies pwsh.
-  assert_eq(
-    detect_profile_from_env(
-      test_env([
-        ("OS", "Linux"),
-        ("PSModulePath", "/opt/microsoft/powershell/7/Modules"),
-      ]),
-    ),
-    Some(@lib.ShellProfile::Pwsh7),
-  )
-  // If SHELL itself names pwsh, SHELL and the PowerShell module path agree.
-  assert_eq(
-    detect_profile_from_env(
-      test_env([
-        ("OS", "Linux"),
-        ("SHELL", "/usr/bin/pwsh"),
-        ("PSModulePath", "/opt/microsoft/powershell/7/Modules"),
-      ]),
-    ),
-    Some(@lib.ShellProfile::Pwsh7),
-  )
-  let auto_posix = run_text(
-    ["quote", "--shell", "auto", "a b"],
-    test_env([("SHELL", "/bin/zsh")]),
-  )
-  assert_eq(auto_posix.exit_code, 1)
-  assert_true(
-    auto_posix.stderr.has_prefix("shellwords: cannot detect the current shell"),
-  )
-  // A clean PowerShell environment is the one positive auto-detection case.
-  let auto_ps = run_text(
-    ["quote", "--shell", "auto", "a b"],
-    test_env([
       ("OS", "Windows_NT"),
       ("PSModulePath", "C:\\Program Files\\PowerShell\\7\\Modules"),
+    ],
+    [
+      ("OS", "Windows_NT"),
+      ("PSModulePath", "C:\\Program Files\\WindowsPowerShell\\Modules"),
+    ],
+    [
+      ("OS", "Windows_NT"),
+      ("PROMPT", " "),
+      ("PSModulePath", "C:\\Program Files\\PowerShell\\7\\Modules"),
+    ],
+    [("OS", "Linux"), ("PSModulePath", "/opt/microsoft/powershell/7/Modules")],
+    [
+      ("SHELL", "/bin/zsh"),
+      ("PSModulePath", "C:\\Program Files\\PowerShell\\7\\Modules"),
+    ],
+    [
+      ("MSYSTEM", "UCRT64"),
+      ("SHLVL", "0"),
+      ("PSModulePath", "C:\\Program Files\\PowerShell\\7\\Modules"),
+    ],
+    [
+      ("OS", "Windows_NT"),
+      ("HOME", "/home/HP"),
+      ("TERM", "xterm-256color"),
+      ("PSModulePath", "C:\\Program Files\\PowerShell\\7\\Modules"),
+    ],
+    [
+      ("OS", "Windows_NT"),
+      ("PROMPT", "$P$G"),
+      ("COMSPEC", "C:\\Windows\\System32\\cmd.exe"),
+      ("PSModulePath", "C:\\Program Files\\PowerShell\\7\\Modules"),
+    ],
+  ]
+  for entries in inherited_cases {
+    let result = run_text(
+      ["quote", "--shell", "auto", "a b"],
+      test_env(entries),
+    )
+    assert_eq(result.exit_code, 1)
+    assert_true(
+      result.stderr.has_prefix(
+        "shellwords: cannot auto-detect the current shell",
+      ),
+    )
+    let resolved = resolve_selector_text("auto", test_env(entries))
+    assert_true(resolved is Err(_))
+  }
+  // An explicit SHELLWORDS_SHELL is authoritative, even when unrelated
+  // PowerShell markers are present.
+  let explicit = run_text(
+    ["quote", "--shell", "auto", "a b"],
+    test_env([
+      ("SHELLWORDS_SHELL", "zsh"),
+      ("PSModulePath", "C:\\Program Files\\PowerShell\\7\\Modules"),
+      ("PROMPT", "$P$G"),
     ]),
   )
-  assert_eq(auto_ps.exit_code, 0)
-  assert_eq(auto_ps.stdout, "'a b'")
-  // Regression: clearing PSModulePath inside PowerShell used to make auto pick
-  // cmd.exe and emit double quotes. It must now fail closed.
-  for cleared in ["", "   "] {
-    let failed = run_text(
-      ["join", "--shell", "auto", "x", "a b"],
-      test_env([
-        ("OS", "Windows_NT"),
-        ("COMSPEC", "C:\\Windows\\System32\\cmd.exe"),
-        ("PSModulePath", cleared),
-      ]),
-    )
-    assert_eq(failed.exit_code, 1)
-    assert_true(
-      failed.stderr.has_prefix("shellwords: cannot detect the current shell"),
-    )
-  }
-  // Whitespace-only PROMPT is a live cmd marker; it must conflict with an
-  // inherited PowerShell module path instead of being trimmed away.
-  for prompt in [" ", "\t", ""] {
-    assert_eq(
-      detect_profile_from_env(
-        test_env([
-          ("OS", "Windows_NT"),
-          ("PROMPT", prompt),
-          ("PSModulePath", "C:\\Program Files\\PowerShell\\7\\Modules"),
-        ]),
-      ),
-      None,
-    )
-  }
-  // A bare Git/MSYS bash child inherits PSModulePath and exports SHLVL; it
-  // must fail closed rather than being mistaken for pwsh.
-  for
-    entries in [
-      [
-        ("OS", "Windows_NT"),
-        ("SHLVL", "0"),
-        ("PSModulePath", "C:\\Program Files\\PowerShell\\7\\Modules"),
-      ],
-      [
-        ("OS", "Linux"),
-        ("SHLVL", "0"),
-        ("SHELL", "/bin/bash"),
-        ("PSModulePath", "/opt/microsoft/powershell/7/Modules"),
-      ],
-      [
-        ("OS", "Windows_NT"),
-        ("MSYSTEM", "UCRT64"),
-        ("SHLVL", "0"),
-        ("PSModulePath", "C:\\Program Files\\PowerShell\\7\\Modules"),
-      ],
-    ] {
-    assert_eq(detect_profile_from_env(test_env(entries)), None)
-  }
+  assert_eq(explicit.exit_code, 0)
+  assert_eq(explicit.stdout, "'a b'")
+  let fish = run_text(
+    ["join", "--shell", "auto", "if", "a b"],
+    test_env([("SHELLWORDS_SHELL", " fish ")]),
+  )
+  assert_eq(fish.exit_code, 0)
+  assert_eq(fish.stdout, "env 'if' 'a b'")
+  let native = run_text(
+    ["render", "--shell", "auto", "--native", "python", "-c", "print(1)"],
+    test_env([("SHELLWORDS_SHELL", "pwsh7")]),
+  )
+  assert_eq(native.exit_code, 0)
+  assert_true(native.stdout.contains("PSNativeCommandArgumentPassing"))
+  let recursive = run_text(
+    ["quote", "--shell", "auto", "x"],
+    test_env([("SHELLWORDS_SHELL", "auto")]),
+  )
+  assert_eq(recursive.exit_code, 1)
+  assert_true(
+    recursive.stderr.has_prefix("shellwords: SHELLWORDS_SHELL cannot be `auto`"),
+  )
+  let invalid = run_text(
+    ["quote", "--shell", "auto", "x"],
+    test_env([("SHELLWORDS_SHELL", "nu")]),
+  )
+  assert_eq(invalid.exit_code, 1)
+  assert_true(invalid.stderr.has_prefix("shellwords: unknown shell: nu"))
+  let empty = run_text(
+    ["quote", "--shell", "auto", "x"],
+    test_env([("SHELLWORDS_SHELL", "   ")]),
+  )
+  assert_eq(empty.exit_code, 1)
+  assert_true(
+    empty.stderr.has_prefix("shellwords: cannot auto-detect the current shell"),
+  )
+  // Default resolution also reads SHELLWORDS_SHELL; setting it to auto is an
+  // error rather than a recursive lookup.
+  let env_auto = run_text(
+    ["quote", "x"],
+    test_env([("SHELLWORDS_SHELL", "auto")]),
+  )
+  assert_eq(env_auto.exit_code, 1)
+  assert_true(
+    env_auto.stderr.has_prefix("shellwords: SHELLWORDS_SHELL cannot be `auto`"),
+  )
   // POSIX environment names are case-sensitive: lowercase variables do not
   // select a target or supply SHELLWORDS_SHELL.
   let lower_selector = run_text(
@@ -1098,27 +948,133 @@ test "cli: environment auto detection covers supported terminals" {
   )
   assert_eq(lower_selector.exit_code, 1)
   assert_true(lower_selector.stderr.has_prefix("shellwords: missing --shell"))
-  let lower_shell = run_text(
-    ["join", "--shell", "auto", "x", "a b"],
-    test_raw_env([("OS", "Linux"), ("shell", "cmd")]),
+  let lower_auto = run_text(
+    ["quote", "--shell", "auto", "a b"],
+    test_raw_env([("OS", "Linux"), ("shellwords_shell", "cmd")]),
   )
-  assert_eq(lower_shell.exit_code, 1)
+  assert_eq(lower_auto.exit_code, 1)
+  assert_true(
+    lower_auto.stderr.has_prefix(
+      "shellwords: cannot auto-detect the current shell",
+    ),
+  )
   let exact_selector = run_text(
     ["quote", "a b"],
     test_raw_env([("OS", "Linux"), ("SHELLWORDS_SHELL", "cmd")]),
   )
   assert_eq(exact_selector.exit_code, 0)
   assert_eq(exact_selector.stdout, "\"a b\"")
-  // Windows names remain case-insensitive.
+  // Windows names remain case-insensitive for both explicit and auto forms.
   let windows_selector = run_text(
     ["quote", "a b"],
     test_raw_env([("OS", "Windows_NT"), ("shellwords_shell", "cmd")]),
   )
   assert_eq(windows_selector.exit_code, 0)
   assert_eq(windows_selector.stdout, "\"a b\"")
-  let failed = run_text(["quote", "--shell", "auto", "a b"], test_env([]))
-  assert_eq(failed.exit_code, 1)
-  assert_true(
-    failed.stderr.has_prefix("shellwords: cannot detect the current shell"),
+  let windows_auto = run_text(
+    ["quote", "--shell", "auto", "a b"],
+    test_raw_env([("OS", "Windows_NT"), ("shellwords_shell", "cmd")]),
   )
+  assert_eq(windows_auto.exit_code, 0)
+  assert_eq(windows_auto.stdout, "\"a b\"")
+}
+
+///|
+test "cli: init prints terminal-specific setup lines" {
+  let env = test_env([])
+  let cases : Array[(String, String)] = [
+    ("zsh", "export SHELLWORDS_SHELL='zsh'"),
+    ("bash", "export SHELLWORDS_SHELL='bash'"),
+    ("git-bash", "export SHELLWORDS_SHELL='git-bash'"),
+    ("msys2", "export SHELLWORDS_SHELL='msys2'"),
+    ("posix", "export SHELLWORDS_SHELL='posix'"),
+    ("fish", "set -gx SHELLWORDS_SHELL fish"),
+    ("cmd", "set SHELLWORDS_SHELL=cmd"),
+    ("powershell5", "$env:SHELLWORDS_SHELL = 'powershell5'"),
+    ("pwsh7", "$env:SHELLWORDS_SHELL = 'pwsh7'"),
+    ("powershell", "$env:SHELLWORDS_SHELL = 'powershell'"),
+    ("powershell.exe", "$env:SHELLWORDS_SHELL = 'powershell5'"),
+    ("ps", "$env:SHELLWORDS_SHELL = 'powershell'"),
+    ("windows", "set SHELLWORDS_SHELL=cmd"),
+  ]
+  for entry in cases {
+    let (selector, expected) = entry
+    let result = run_text(["init", "--shell", selector], env)
+    assert_eq(result.exit_code, 0)
+    assert_eq(result.stdout, expected)
+  }
+  let from_env = run_text(["init"], test_env([("SHELLWORDS_SHELL", "zsh")]))
+  assert_eq(from_env.exit_code, 0)
+  assert_eq(from_env.stdout, "export SHELLWORDS_SHELL='zsh'")
+  let auto_from_env = run_text(
+    ["init", "--shell", "auto"],
+    test_env([("SHELLWORDS_SHELL", "fish")]),
+  )
+  assert_eq(auto_from_env.exit_code, 0)
+  assert_eq(auto_from_env.stdout, "set -gx SHELLWORDS_SHELL fish")
+  let missing = run_text(["init"], env)
+  assert_eq(missing.exit_code, 1)
+  assert_true(missing.stderr.has_prefix("shellwords: missing --shell"))
+  let positional = run_text(["init", "--shell", "zsh", "extra"], env)
+  assert_eq(positional.exit_code, 1)
+  assert_true(
+    positional.stderr.has_prefix(
+      "shellwords: init takes no positional arguments",
+    ),
+  )
+  let auto_missing = run_text(["init", "--shell", "auto"], env)
+  assert_eq(auto_missing.exit_code, 1)
+  assert_true(
+    auto_missing.stderr.has_prefix(
+      "shellwords: cannot auto-detect the current shell",
+    ),
+  )
+  let invalid = run_text(["init", "--shell", "nu"], env)
+  assert_eq(invalid.exit_code, 1)
+  assert_true(invalid.stderr.has_prefix("shellwords: unknown shell: nu"))
+  let rejected_cases : Array[Array[String]] = [
+    ["init", "--json", "--shell", "zsh"],
+    ["init", "--all"],
+    ["init", "--native", "--shell", "zsh"],
+    ["init", "--batch", "--shell", "zsh"],
+    ["init", "--redirect", "x", "--shell", "zsh"],
+    ["init", "--comments", "--shell", "zsh"],
+  ]
+  for args in rejected_cases {
+    let rejected = run_text(args, env)
+    assert_eq(rejected.exit_code, 1)
+  }
+}
+
+///|
+test "cli: cmd program position quotes labels and rem-prefixed names" {
+  let env = test_env([])
+  for
+    program in [
+      ":foo", "::label", "rem.x", "rem+x", "rem[x", "rem]x", "remx", "REM",
+    ] {
+    let expected = "\"" + program + "\" ARG"
+    let direct = run_text(
+      ["render", "--shell", "cmd", "--", program, "ARG"],
+      env,
+    )
+    assert_eq(direct.exit_code, 0)
+    assert_eq(direct.stdout, expected)
+    let batch = run_text(
+      ["render", "--shell", "cmd", "--batch", "--", program, "ARG"],
+      env,
+    )
+    assert_eq(batch.exit_code, 0)
+    assert_eq(batch.stdout, expected)
+  }
+  let rem = run_text(["render", "--shell", "cmd", "--", "rem", "ARG"], env)
+  assert_eq(rem.stdout, "\"rem\" ARG")
+  let if_cmd = run_text(["render", "--shell", "cmd", "--", "if", "ARG"], env)
+  assert_eq(if_cmd.stdout, "\"if\" ARG")
+  // Ordinary programs keep the compact bare form.
+  let plain = run_text(
+    ["render", "--shell", "cmd", "--", "python", "-c", "print(1)"],
+    env,
+  )
+  assert_eq(plain.stdout, "python -c \"print(1)\"")
 }

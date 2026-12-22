@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Shared startup-file isolation helpers for POSIX-shell verification oracles.
 
-Bash reads ``BASH_ENV`` for non-interactive scripts, and zsh reads ``.zshenv``
+Bash reads ``BASH_ENV`` for non-interactive scripts, imports exported shell
+functions from ``BASH_FUNC_*`` environment entries, and zsh reads ``.zshenv``
 unless ``-f`` is passed. The verifiers must not inherit shell functions,
 aliases or option changes from the developer's environment.
 """
@@ -20,12 +21,26 @@ ISOLATED_ENV_KEYS = (
     "POSIXLY_CORRECT",
 )
 
+#: Prefix of Bash's exported-function environment entries (``BASH_FUNC_x%%``).
+ISOLATED_ENV_PREFIXES = ("BASH_FUNC_",)
+
 
 def clean_shell_env(env: dict[str, str] | None = None) -> dict[str, str]:
-    """Return a copy of ``env`` (default: process env) without startup hooks."""
+    """Return a copy of ``env`` (default: process env) without startup hooks.
+
+    Exporting a Bash function (``export -f name``) creates an environment entry
+    named ``BASH_FUNC_name%%``; Bash imports it even with ``--noprofile
+    --norc``, so such entries can shadow commands used by the oracle (for
+    example ``base64`` or ``printf``). Drop every one of them, regardless of
+    key case (Windows environments fold case; Bash's prefix is uppercase).
+    """
     cleaned = dict(os.environ if env is None else env)
     for key in ISOLATED_ENV_KEYS:
         cleaned.pop(key, None)
+    for key in list(cleaned):
+        upper = key.upper()
+        if any(upper.startswith(prefix) for prefix in ISOLATED_ENV_PREFIXES):
+            cleaned.pop(key, None)
     return cleaned
 
 

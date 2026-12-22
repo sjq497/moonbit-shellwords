@@ -3,9 +3,8 @@
 // Environment names are case-sensitive on POSIX and case-insensitive on
 // Windows. The CLI used to uppercase every key and trim every value at
 // collection time, which made lowercase POSIX variables (for example
-// `shellwords_shell`) look like real settings and made a whitespace-only
-// `PROMPT` look unset. `EnvSnapshot` keeps the raw keys/values and exposes
-// explicit presence vs. trimmed-selector lookups.
+// `shellwords_shell`) look like real settings. `EnvSnapshot` keeps the raw
+// keys/values and exposes platform-aware lookups for explicit selectors.
 
 ///|
 struct EnvSnapshot {
@@ -93,12 +92,4 @@ fn EnvSnapshot::get_trimmed_nonempty(
     }
     None => None
   }
-}
-
-///|
-/// Whether a variable is present, even when its raw value is empty or only
-/// whitespace. Used for shell markers such as `PROMPT`, where `" "` is a valid
-/// prompt and must still count as a live marker.
-fn EnvSnapshot::has_key(self : EnvSnapshot, key : String) -> Bool {
-  self.get(key) is Some(_)
 }

@@ -790,11 +790,18 @@ def main(argv: list[str] | None = None) -> int:
                 ("if.cmd", "PROGRAM_CMD_IF", "if"),
                 ("for.cmd", "PROGRAM_CMD_FOR", "for"),
                 ("rem.cmd", "PROGRAM_CMD_REM", "rem"),
+                ("rem.x.cmd", "PROGRAM_CMD_REM_X", "rem.x"),
+                ("rem+x.cmd", "PROGRAM_CMD_REM_PLUS", "rem+x"),
+                ("rem[x.cmd", "PROGRAM_CMD_REM_LBRACKET", "rem[x"),
+                ("rem]x.cmd", "PROGRAM_CMD_REM_RBRACKET", "rem]x"),
+                ("remx.cmd", "PROGRAM_CMD_REMX", "remx"),
                 ("@foo.cmd", "PROGRAM_ATFOO", "@foo"),
             ]
             for name, marker, _program in cmd_programs:
                 with open(os.path.join(fake_bin, name), "w", encoding="ascii", newline="\r\n") as handle:
                     handle.write(f"@echo {marker} %1\r\n")
+            direct_env = os.environ.copy()
+            direct_env["PATH"] = fake_bin + os.pathsep + direct_env.get("PATH", "")
             for _name, marker, program in cmd_programs:
                 rendered = render_with_cli("cmd", [program, "ARG"])
                 completed = run_cmd("cd /d " + subprocess.list2cmdline([fake_bin]) + "\r\n" + rendered, work, os.environ.copy())
@@ -803,6 +810,35 @@ def main(argv: list[str] | None = None) -> int:
                     fail(f"program position {program} via cmd.exe", f"rendered={rendered!r} stdout={completed.stdout!r} stderr={completed.stderr[:200]!r}")
                 else:
                     print(f"OK   [program position {program} via cmd.exe]")
+                direct = run_cmd_direct(rendered, work, direct_env)
+                if direct.returncode != 0 or direct.stdout.decode("utf-8", "replace").strip() != expected:
+                    fail(f"program position {program} via cmd.exe direct", f"rendered={rendered!r} stdout={direct.stdout!r} stderr={direct.stderr[:200]!r}")
+                else:
+                    print(f"OK   [program position {program} via cmd.exe direct]")
+            # Relative forward-slash paths must stay a single program token:
+            # unquoted `sub/tool.cmd` is parsed as program `sub` + `/tool.cmd`
+            # and would execute the decoy `sub.cmd` instead.
+            rel_dir = os.path.join(work, "sub")
+            os.makedirs(rel_dir, exist_ok=True)
+            with open(os.path.join(work, "sub.cmd"), "w", encoding="ascii", newline="\r\n") as handle:
+                handle.write("@echo DECOY_SUB %*\r\n")
+            with open(os.path.join(rel_dir, "tool.cmd"), "w", encoding="ascii", newline="\r\n") as handle:
+                handle.write("@echo REAL_TOOL %*\r\n")
+            rel_rendered = render_with_cli("cmd", ["sub/tool.cmd", "ARG"])
+            for label, runner in [
+                ("cmd relative slash program (batch)", lambda line: run_cmd(line, work, os.environ.copy())),
+                ("cmd relative slash program (direct)", lambda line: run_cmd_direct(line, work, os.environ.copy())),
+            ]:
+                completed = runner(rel_rendered)
+                stdout = completed.stdout.decode("utf-8", "replace").strip()
+                if completed.returncode != 0 or stdout != "REAL_TOOL ARG":
+                    fail(
+                        label,
+                        f"rendered={rel_rendered!r} stdout={completed.stdout!r} "
+                        f"stderr={completed.stderr[:200]!r}",
+                    )
+                else:
+                    print(f"OK   [{label}]")
             # A leading `@` program name with an embedded quote used to be
             # emitted with MSVCRT-only quoting, letting cmd end the quoted
             # token and execute the trailing `& echo ...`. Check both the
@@ -873,6 +909,27 @@ def main(argv: list[str] | None = None) -> int:
                         fail(f"program position {program} via {label}", f"rendered={rendered!r} stdout={completed.stdout!r} stderr={completed.stderr[:200]!r}")
                     else:
                         print(f"OK   [program position {program} via {label}]")
+            # A literal `~/tool.cmd` relative path must run the file under the
+            # current directory's `~` folder, not fail with CommandNotFound.
+            tilde_prog_dir = os.path.join(work, "~")
+            os.makedirs(tilde_prog_dir, exist_ok=True)
+            with open(os.path.join(tilde_prog_dir, "tool.cmd"), "w", encoding="ascii", newline="\r\n") as handle:
+                handle.write("@echo TILDE_PROG %1\r\n")
+            for label, ps_exe in powershells:
+                for native in (False, True):
+                    rendered = render_with_cli(
+                        "powershell", ["~/tool.cmd", "ARG"], native=native
+                    )
+                    completed = run_ps(ps_exe, rendered + "\n", os.environ.copy(), cwd=work)
+                    mode = "native" if native else "language"
+                    if completed.returncode != 0 or completed.stdout.decode("utf-8", "replace").strip() != "TILDE_PROG ARG":
+                        fail(
+                            f"program position tilde via {label} [{mode}]",
+                            f"rendered={rendered!r} stdout={completed.stdout!r} "
+                            f"stderr={completed.stderr[:200]!r}",
+                        )
+                    else:
+                        print(f"OK   [program position tilde via {label} [{mode}]]")
 
         # 6. Redirect paths: special characters for POSIX/cmd; wildcard-like
         #    literal filename for PowerShell.

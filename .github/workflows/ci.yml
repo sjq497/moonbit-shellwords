@@ -48,6 +48,10 @@ jobs:
           moon fmt
           moon info
           git diff --exit-code
+          if git status --porcelain --untracked-files=all | grep -E '^\?\? .*\.mbti$'; then
+            echo "moon info created an untracked interface file" >&2
+            exit 1
+          fi
 
       - name: moon test
         run: moon test --target all
@@ -72,6 +76,9 @@ jobs:
         with:
           version: latest
 
+      - name: Python helper tests
+        run: python3 -m unittest discover -s scripts -p "test_*.py"
+
       - name: moon build
         run: moon build --target all
 
@@ -86,7 +93,11 @@ jobs:
           moon run cmd/main -- render --shell cmd --batch -- python -c "print('%PATH%')" | grep -F "%%PATH%%"
           if moon run cmd/main -- render --shell posix --native prog >/dev/null 2>&1; then exit 1; fi
           if moon run cmd/main -- quote "a b" >/dev/null 2>&1; then exit 1; fi
+          if moon run cmd/main -- quote --shell auto "a b" >/dev/null 2>&1; then exit 1; fi
           test "$(SHELLWORDS_SHELL=cmd moon run cmd/main -- quote 'a b')" = '"a b"'
+          test "$(SHELLWORDS_SHELL=cmd moon run cmd/main -- quote --shell auto 'a b')" = '"a b"'
+          test "$(moon run cmd/main -- init --shell zsh)" = "export SHELLWORDS_SHELL='zsh'"
+          test "$(moon run cmd/main -- init --shell pwsh7)" = "\$env:SHELLWORDS_SHELL = 'pwsh7'"
 
       - name: run the documented example
         run: |
@@ -212,7 +223,7 @@ jobs:
           version: latest
 
       - name: check release version consistency
-        run: python3 scripts/check_release.py --ref "$GITHUB_REF"
+        run: python3 scripts/check_release.py --ref "$GITHUB_REF" --require-clean
 
       - name: build and inspect the package archive
         shell: bash

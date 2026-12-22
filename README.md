@@ -8,7 +8,7 @@
 
 > 把一组参数（argv）安全地渲染成某个 shell 能正确执行的命令行，并把用户输入的简单命令行安全地切回 argv。
 
-支持四类引用方言：**POSIX shell**（sh / bash / dash / zsh / ksh / mksh，以及 Windows 上的 Git Bash 与 MSYS2）、**Fish**（Linux / macOS / WSL / MSYS2）、**Windows cmd.exe / `.bat`** 与 **PowerShell**（Windows PowerShell 5.1 与 PowerShell 7+，含 Linux/macOS 上的 `pwsh`）。`ShellProfile` 把具体终端环境映射到这四类方言并声明能力，CLI 支持显式 `--shell`、`SHELLWORDS_SHELL` 环境变量，以及只对干净 PowerShell 环境生效的 fail-closed `--shell auto`。
+支持四类引用方言：**POSIX shell**（sh / bash / dash / zsh / ksh / mksh，以及 Windows 上的 Git Bash 与 MSYS2）、**Fish**（Linux / macOS / WSL / MSYS2）、**Windows cmd.exe / `.bat`** 与 **PowerShell**（Windows PowerShell 5.1 与 PowerShell 7+，含 Linux/macOS 上的 `pwsh`）。`ShellProfile` 把具体终端环境映射到这四类方言并声明能力；CLI 支持显式 `--shell`、`SHELLWORDS_SHELL` 环境变量、`init --shell <target>` 终端初始化行，以及只读取显式 `SHELLWORDS_SHELL` 的 fail-closed `--shell auto`。
 
 ```moonbit
 let cmd = @shellwords.Command::new("cp")
@@ -37,8 +37,8 @@ println(cmd.render(@shellwords.Shell::Cmd))   // cp -r "src dir" "dst dir"
 
 - **切分（splitting）**：实现 POSIX 简单命令的词识别规则——单引号、双引号、反斜杠转义、`\`+换行续行、可选 `#` 注释、空参数（`''`）保留；出错时给出**UTF-16 码元偏移**（与 `String::length`/`String::substring` 同单位，非 BMP 字符如 emoji 占 2 个码元，可直接用于切片原输入）与原因。未引用的 shell 控制运算符（`;`、`&`、`|`、`<`、`>`、`(`、`)`）以及分隔第二条命令的未引用换行/CRLF 返回 `UnsupportedOperator`，NUL 返回 `NulByte`，不会静默粘词、合并多条命令或返回 OS 不可执行的 argv。
 - **引用（quoting）**：POSIX（含 zsh `EQUALS` 的前导 `=`、`MAGIC_EQUAL_SUBST` 的 `a==ls` 保护与程序位前导 `%` 保护）、Fish（单引号内 `\'`/`\\` 转义、`%`/`~`/通配与括号全部保守引用、关键字程序名经 `env` 运行外部程序）、cmd.exe（含内嵌 `"` 的 caret 层与批处理 `%` 双写、U+001A 安全处理）与 PowerShell（含 U+2018–U+201B 弯单引号、U+2018–U+201E 安全回退与原生 `|`/`&&` 保护）四套规则，外加 `quote_create_process`（纯 `CreateProcess`/MSVCRT 参数）、`quote_posix_mixed`（尽量少加引号的"可读版"）与 `escape_posix_double_quoted`（嵌在 `"..."` 里的转义，`!` 用引号拼接抵抗交互式 Bash/zsh history expansion）。
-- **命令构造器与渲染模式**：`Command` 保存私有 argv，渲染时才转义，因此同一条命令可以一次渲染成多种 shell 的写法；`Shell::join` 与 `Command::render` 共用同一个渲染器，统一处理程序位（POSIX 保留字/赋值词/zsh 前置修饰符 `noglob` 与 `-`、cmd 语法字与前导 `@`、PowerShell 始终 `& '<program>'`）。`RenderMode::{Language, Native, Batch}` 与 `Command::try_render_mode` 用一个显式模式表达语言层、PowerShell 原生 `.exe` 和批处理，非法组合返回 `UnsupportedMode` 而不是静默回退；旧 `try_render` 保留兼容语义。
-- **质量**：模块共 **96 个测试**（库包 78 个，含 QuickCheck 属性测试与真实 shell 表驱动测试；CLI 包 18 个进程内执行测试；根目录 `moon test` 已包含 CLI 包），核心包 100% 行覆盖；验证脚本在真实 **bash / dash / zsh / ksh / mksh / Git Bash / MSYS2**、**Fish**、**cmd.exe**、**Windows PowerShell 5.1** 与 **PowerShell 7+（Windows 与 Linux/macOS）** 上执行 quote、split、程序位、cmd 注入回归、重定向与原生 argv 对比（见[验证方式](#验证方式)与[设计与边界](#设计与边界)）。
+- **命令构造器与渲染模式**：`Command` 保存私有 argv，渲染时才转义，因此同一条命令可以一次渲染成多种 shell 的写法；`Shell::join` 与 `Command::render` 共用同一个渲染器，统一处理程序位（POSIX 保留字/赋值词/zsh 前置修饰符 `noglob` 与 `-`、cmd 语法字/前导 `@`/批处理标签 `:`/`rem` 前缀/含 `/` 的路径、Fish 关键字、PowerShell 始终 `& '<program>'` 与字面 `~` 程序路径）。`RenderMode::{Language, Native, Batch}` 与 `Command::try_render_mode` / `try_render_profile` 用一个显式模式表达语言层、PowerShell 原生 `.exe` 和批处理，非法组合返回 `UnsupportedMode` 而不是静默回退；`render_profile` 保持语言层语义，旧 `try_render` 保留兼容语义。
+- **质量**：模块共 **103 个测试**（库包 83 个，含 QuickCheck 属性测试与真实 shell 表驱动测试；CLI 包 20 个进程内执行测试；根目录 `moon test` 已包含 CLI 包），核心包 100% 行覆盖；验证脚本在真实 **bash / dash / zsh / ksh / mksh / Git Bash / MSYS2**、**Fish**、**cmd.exe**、**Windows PowerShell 5.1** 与 **PowerShell 7+（Windows 与 Linux/macOS）** 上执行 quote、split、程序位、cmd 注入回归、重定向与原生 argv 对比（见[验证方式](#验证方式)与[设计与边界](#设计与边界)）。
 - **零依赖**：库本身只依赖 MoonBit 标准库，测试包额外使用 `moonbitlang/core/quickcheck`。
 
 ## 安装
@@ -51,7 +51,7 @@ moon add sjq497/shellwords
 
 ```moonbit
 import {
-  "sjq497/shellwords@0.6.1",
+  "sjq497/shellwords@0.7.0",
 }
 ```
 
@@ -126,11 +126,12 @@ let quoted = @shellwords.quote_cmd("C:\\Program Files") // "C:\Program Files"
 | `quote_cmd_batch(String) -> String` | `.bat`/`.cmd` 参数引用；在 `quote_cmd` 基础上双写 `%`，并剥离不可表示的 U+001A、CR 与 LF |
 | `quote_create_process(String) -> String` | 纯 `CreateProcess`/MSVCRT 参数引用（不经过 cmd.exe） |
 | `quote_powershell(String) -> String` | PowerShell 语言层单引号字面量（`'` 与 U+2018–U+201B 双写） |
-| `Shell::{Posix, Cmd, PowerShell, Fish}` | 方言分发：`quote`、`join(argv)`（含程序位）、`join_args(args)`、`try_join`（检查 NUL 与 Cmd 的 CR/LF）、`name`、`parse`、`supports_native`、`supports_batch`；`all_shells()` 返回四种方言数组（posix、cmd、powershell、fish）；`parse` 接受 profile 别名与可执行文件路径，也保留 `posix`/`shell`、`win`/`windows`、`ps`/`ps1` 等 family-only 裸名；与 `ShellProfile::parse` 共用解析规则，路径/`.exe` 仅接受无歧义可执行文件名 |
-| `ShellProfile::{Sh, Bash, Dash, Zsh, Ksh, Mksh, Fish, GitBash, Msys2, Cmd, PowerShell5, Pwsh7}` | 具体终端 profile：`family()` 映射引用方言，`name()` 返回规范名，`parse(text)` 接受别名/路径（如 `fish`、`/usr/bin/fish`、`git-bash`、`pwsh.exe`、`powershell5`；`ps5.exe`、`/usr/bin/git_bash` 等带路径的短别名会被拒绝），`quote` / `join` / `join_args` / `try_join` 直接按该 profile 引用与拼接，`supports_native()` / `supports_batch()` 声明能力；`all_profiles()` 返回全部 profile |
-| `Command::new(program).arg(...).args([...])` | 命令构造器，字段私有；`program()`、`arg_count()`、`argv()`（旧 `.args` 字段迁移用 `argv()[1:]`）、`render(shell)`、`render_profile(profile)`、`render_redirect(shell, path)` |
+| `Shell::{Posix, Cmd, PowerShell, Fish}` | 方言分发：`quote`、`join(argv)`（含程序位）、`join_args(args)`、`try_join`（检查 NUL 与 Cmd 的 CR/LF）、`name`、`parse`、`supports_native`、`supports_batch`；`all_shells()` 返回四种方言数组（posix、cmd、powershell、fish）；`parse` 接受 profile 别名与可执行文件路径，也保留 `posix`/`shell`、`win`/`windows`、`powershell`/`ps`/`ps1` 等 family-only 裸名；`powershell.exe`、`/path/to/powershell` 与 `powershell5` 选择 PowerShell 5.1 profile；与 `ShellProfile::parse` 共用解析规则，路径/`.exe` 仅接受无歧义可执行文件名 |
+| `ShellProfile::{Sh, Bash, Dash, Zsh, Ksh, Mksh, Fish, GitBash, Msys2, Cmd, PowerShell5, Pwsh7}` | 具体终端 profile：`family()` 映射引用方言，`name()` 返回规范名，`parse(text)` 接受别名/路径（如 `fish`、`/usr/bin/fish`、`git-bash`、`pwsh.exe`、`powershell5`；`ps5.exe`、`/usr/bin/git_bash` 等带路径的短别名会被拒绝），`quote` / `join` / `join_args` / `try_join` 直接按该 profile 引用与拼接，`supports_native()` / `supports_batch()` 声明该 family 具备的能力（不表示 `render_profile` 自动选用该模式）；`Msys2` 表示 MSYS2 的 POSIX shell（bash/zsh/ksh/mksh），MSYS2 Fish 请用 `Fish`；`all_profiles()` 返回全部 profile |
+| `Command::new(program).arg(...).args([...])` | 命令构造器，字段私有；`program()`、`arg_count()`、`argv()`（旧 `.args` 字段迁移用 `argv()[1:]`）、`render(shell)`、`render_profile(profile)`（仅语言层）、`render_redirect(shell, path)` |
 | `Command::try_render_mode(shell, mode, redirect?)` | 严格可失败渲染：`RenderMode::{Language, Native, Batch}` 显式选择模式；模式与 shell 不匹配返回 `UnsupportedMode(mode, shell)`；同时检查 NUL、cmd CR/LF、batch U+001A 与 PowerShell 原生平台边界 |
-| `Command::try_render(shell, redirect?, native?, batch?)` | 兼容入口：先检查 NUL、cmd CR/LF 与 batch U+001A；`native` 仅对 PowerShell 生效，`batch` 仅对 Cmd 生效，两者同真时 Cmd 走 batch、PowerShell 走 native，其他 shell 走普通渲染（CLI 使用严格模式并拒绝非法组合） |
+| `Command::try_render_profile(profile, mode, redirect?)` | profile-first 的严格渲染入口：与 `try_render_mode` 共享全部检查与错误语义；`PowerShell5`/`Pwsh7` 配 `Native` 走原生渲染，`Cmd` 配 `Batch` 走批处理 `%` 双写 |
+| `Command::try_render(shell, redirect?, native?, batch?)` | 兼容入口：先检查 NUL、cmd CR/LF 与 batch U+001A；`native` 仅对 PowerShell 生效，`batch` 仅对 Cmd 生效，两者同真时 Cmd 走 batch、PowerShell 走 native，其他 shell 走普通渲染（不匹配的 flag 会被忽略；需要严格拒绝请用 `try_render_mode`/`try_render_profile`，CLI 使用严格模式并拒绝非法组合） |
 | `Command::render_cmd_batch(redirect?)` | 生成直接写入 `.bat`/`.cmd` 的命令行（`%` 双写；含 U+001A 时返回无害 `rem` 行） |
 | `Command::render_powershell_native(redirect?)` | 兼容 Windows PowerShell 5.1 / PowerShell 7+ 原生 `.exe` 参数层的 PowerShell 命令：PS7.3+ 在块内临时选 `Standard` 并恢复调用方偏好，PS5.1/7.0–7.2 用 stop-parsing；转发 PowerShell 管道输入、保留 OS stdin，重定向置于内层；含 Unicode 空格/引号/运算符保护与旧版安全回退 |
 | `Command::render_create_process()` / `render_create_process_args()` | 纯 MSVCRT raw Windows 命令行 / 仅参数字符串（可配合 `Start-Process`、`ProcessStartInfo.Arguments`） |
@@ -192,16 +193,26 @@ command 'noglob' ARG
 $ moon run cmd/main -- quote --shell fish "it's"
 'it\'s'
 
-$ moon run cmd/main -- quote --shell auto "a b"   # 仅在干净 PowerShell 环境可推断
-shellwords: cannot detect the current shell ...  # cmd / Git Bash / POSIX 下 fail-closed
-# 退出码 1；这些终端请显式指定目标
+$ moon run cmd/main -- quote --shell auto "a b"   # 未设置 SHELLWORDS_SHELL 时 fail-closed
+shellwords: cannot auto-detect the current shell: --shell auto only reads SHELLWORDS_SHELL ...
+# 退出码 1；auto 不会从继承的 PSModulePath/PROMPT/SHELL 等变量猜测
 $ moon run cmd/main -- quote --shell zsh "a b"
 'a b'
 $ SHELLWORDS_SHELL=zsh moon run cmd/main -- quote "a b"
 'a b'
+$ SHELLWORDS_SHELL=zsh moon run cmd/main -- quote --shell auto "a b"
+'a b'
+$ moon run cmd/main -- init --shell zsh
+export SHELLWORDS_SHELL='zsh'
+$ moon run cmd/main -- init --shell fish
+set -gx SHELLWORDS_SHELL fish
+$ moon run cmd/main -- init --shell cmd
+set SHELLWORDS_SHELL=cmd
+$ moon run cmd/main -- init --shell pwsh7
+$env:SHELLWORDS_SHELL = 'pwsh7'
 
 $ moon run cmd/main -- quote "a b"                # 目标不明确时 fail-closed
-shellwords: missing --shell (pass --shell <target>, set SHELLWORDS_SHELL, or use --shell auto)
+shellwords: missing --shell (pass --shell <target> or set SHELLWORDS_SHELL)
 # 退出码 1
 
 $ moon run cmd/main -- split --nope a b
@@ -209,18 +220,31 @@ shellwords: unknown option: --nope (put data that starts with `-` after `--`)
 # 退出码 1
 ```
 
-`quote`/`join`/`render` **必须指定目标 shell**：用 `--shell <target>`、`SHELLWORDS_SHELL` 环境变量，或显式 `--shell auto`。不存在隐式 POSIX 兜底——把 POSIX 引号行粘进 cmd.exe 或 PowerShell 并不安全。`auto` 是 **fail-closed** 的：只在 `PSModulePath` 明确指向 PowerShell、且环境中没有 `PROMPT`（即使值是空格）、`MSYSTEM`、`SHLVL` 或冲突的 `SHELL` 等可从其他 shell 继承的标记时，才推断为 PowerShell；其余情况一律失败（要求显式 `--shell` / `SHELLWORDS_SHELL`），不再从 `PROMPT`/`COMSPEC`/`MSYSTEM`/`SHELL` 猜测 cmd.exe、Git Bash、MSYS2 或 POSIX。原因是 PowerShell 子进程可以继承父 shell 的所有标记并清空自己的 `PSModulePath`，过去这会令 `auto` 误选 cmd/POSIX 方言，使 PowerShell 把 `$()` 或引号逃逸当代码执行。清空 `PSModulePath` 的 PowerShell 会话同样 fail-closed。**标准 Windows 通常设置机器级 WindowsPowerShell `PSModulePath`**：cmd.exe/Git Bash 与嵌套 PowerShell 拥有相同环境信号，因此这些会话请显式传 `--shell cmd` / `--shell git-bash` / `--shell powershell5` / `--shell zsh` 等，或设置 `SHELLWORDS_SHELL`（例如 zsh：`export SHELLWORDS_SHELL=zsh`；PowerShell：`$env:SHELLWORDS_SHELL = 'pwsh7'`；cmd：`set SHELLWORDS_SHELL=cmd`）。目标可写 `posix`、`sh`、`bash`、`dash`、`zsh`、`ksh`、`mksh`、`fish`、`git-bash`、`msys2`、`cmd`、`powershell`、`powershell5`、`pwsh7`，也接受 `C:\...\pwsh.exe`、`/bin/zsh`、`/usr/bin/fish` 这样的可执行文件路径。
+`quote`/`join`/`render`/`init` **必须指定目标 shell**：用 `--shell <target>`、`SHELLWORDS_SHELL` 环境变量，或显式 `--shell auto`。不存在隐式 POSIX 兜底——把 POSIX 引号行粘进 cmd.exe 或 PowerShell 并不安全。`--shell auto` **不再从继承环境猜测当前 shell**：它只读取显式设置的 `SHELLWORDS_SHELL`，未设置、为空白或等于 `auto` 时退出 1。原因是 Fish、dash、ksh、mksh 都会继承父 PowerShell 的 `PSModulePath`，却不一定导出 `SHLVL`/`SHELL` 等标记；cmd 也可清除 `PROMPT`。任何基于继承变量的正向推断都会把 PowerShell 引号错误用于其他 shell，在 Fish/cmd 中可造成参数破坏甚至命令注入（v0.6.1 及更早版本的 `--shell auto` 即存在此问题）。各终端可用 `moon run cmd/main -- init --shell <target>` 生成对应的 `SHELLWORDS_SHELL` 设置行并写入 profile：
 
-参数解析：各子命令只接受自己列出的选项（`split` 仅 `-c/--comments`、`--json`；`quote`/`join` 仅 `-s/--shell`、`-a/--all`、`--json`；`render` 额外支持 `--native`、`--batch`、`-r/--redirect`，不接受 `--json`/`--all`/`--comments`），无效选项报错退出（码 1）到 stderr；`--all` 与显式 `--shell` 不可同时使用；`--native` 需要 PowerShell 目标（`powershell`/`powershell5`/`pwsh7`），`--batch` 需要 `cmd` 目标；`--shell=NAME` 与 `--redirect=PATH` 等价可用（后者也让以 `-` 开头的路径无需单独处理）；`--help`/`-h` 在首个位置参数之前打印全局帮助；`--` 终止选项，其后的 `-c` / `--json` 都当数据；`join`/`render` 把第一个位置参数当程序名；`split` 只接受**一个**命令行参数，多个时报错并提示用引号包住，不会静默拼接。`quote` 与 `join`/`render` 走同一安全检查：NUL 在任何目标下都拒绝，cmd 的 CR/LF 与 U+001A（以及 `--all` 中的 cmd 列）拒绝并退出 1，避免多行值或批处理命令分隔符破坏按行输出的格式，或写进 `.cmd`/`.bat` 变成第二条命令（`render --shell cmd` 同样拒绝 U+001A；直接 `CreateProcess` 调用需要字面量 U+001A 时用库 API，不要走会落盘的 CLI 片段）。退出码：`0` 成功、`1` 用法/选项/目标/不安全输入错误、`2` split 词法错误。
+```sh
+# POSIX (sh/bash/zsh/ksh/mksh/Git Bash/MSYS2)
+eval "$(moon run cmd/main -- init --shell zsh)"
+# Fish
+moon run cmd/main -- init --shell fish | source
+# cmd.exe
+for /f "delims=" %L in ('moon run cmd/main -- init --shell cmd') do %L
+# PowerShell 5.1 / pwsh 7
+Invoke-Expression (moon run cmd/main -- init --shell pwsh7)
+```
+
+`init` 对 `--shell auto` 也适用：设置好 `SHELLWORDS_SHELL` 后 `--shell auto` 会解析该显式目标。目标可写 `posix`、`sh`、`bash`、`dash`、`zsh`、`ksh`、`mksh`、`fish`、`git-bash`、`msys2`、`cmd`、`powershell`、`powershell5`、`pwsh7`，也接受 `C:\...\pwsh.exe`、`/bin/zsh`、`/usr/bin/fish` 这样的可执行文件路径。`powershell` 是 PowerShell family 别名（`ps`/`ps1` 同义，`ShellProfile::parse` 对裸 `powershell` 返回 `None`）；`powershell.exe`/`powershell5` 才是 Windows PowerShell 5.1 profile 的别名，PowerShell 7+ 用 `pwsh7`。`Msys2` 表示 MSYS2 的 POSIX shell 环境（bash/zsh/ksh/mksh），MSYS2 Fish 请用 `fish`。
+
+参数解析：各子命令只接受自己列出的选项（`split` 仅 `-c/--comments`、`--json`；`quote`/`join` 仅 `-s/--shell`、`-a/--all`、`--json`；`render` 额外支持 `--native`、`--batch`、`-r/--redirect`，不接受 `--json`/`--all`/`--comments`；`init` 仅 `-s/--shell` 且不接受位置参数或其他选项），无效选项报错退出（码 1）到 stderr；`--all` 与显式 `--shell` 不可同时使用；`--native` 需要 PowerShell 目标（`powershell`/`powershell5`/`pwsh7`），`--batch` 需要 `cmd` 目标；`--shell=NAME` 与 `--redirect=PATH` 等价可用（后者也让以 `-` 开头的路径无需单独处理）；`--help`/`-h` 在解析到首个位置参数之前遇到时打印全局帮助（此前若已出现未知选项仍先报错）；`--` 终止选项，其后的 `-c` / `--json` 都当数据；`join`/`render` 把第一个位置参数当程序名；`split` 只接受**一个**命令行参数，多个时报错并提示用引号包住，不会静默拼接。`quote` 与 `join`/`render` 走同一安全检查：NUL 在任何目标下都拒绝，cmd 的 CR/LF 与 U+001A（以及 `--all` 中的 cmd 列）拒绝并退出 1，避免多行值或批处理命令分隔符破坏按行输出的格式，或写进 `.cmd`/`.bat` 变成第二条命令（`render --shell cmd` 同样拒绝 U+001A；直接 `CreateProcess` 调用需要字面量 U+001A 时用库 API，不要走会落盘的 CLI 片段）。文本模式按行输出：含换行的值（POSIX/PowerShell/Fish 可表示）会产生多行输出；脚本/非交互消费请用 `--json`（`quote`/`join`/`split`）以保留 argv 边界。退出码：`0` 成功、`1` 用法/选项/目标/不安全输入错误、`2` split 词法错误。
 
 ## 运行环境与具体规则
 
 **POSIX shell**（`sh` / `bash` / `dash` / `zsh` / `ksh` / `mksh`，以及 Windows Git Bash）
 
 - 拆词：空格/制表符分隔；`'...'` 内容全字面；`"..."` 内只识别 `\` 对 `$`、`` ` ``、`"`、`\`、换行的转义；引号外的 `\x` 表示 `x` 字面；`\`+换行是续行（直接删除）；`#` 仅当位于词首才是注释（`split` 默认关闭注释）。只解析单条简单命令；未引用的 `;`、`&`、`|`、`<`、`>`、`(`、`)` 返回 `UnsupportedOperator`，不解析管道、重定向或命令列表；这些字符在引号或反斜杠内仍是普通字符。NUL 返回 `NulByte`。
-- 换行：`\n` 与 `\r\n` 都算行尾，`\`+`\n`、`\`+`\r\n` 都是续行（包括双引号内部）；**孤立 CR 是普通字符**。未引用的 LF/CRLF 若后面还有非空、非注释词，会被视为第二条命令的边界并返回 `UnsupportedOperator`（位置指向首个换行符）；首尾/中间空行和纯注释行不构成命令。CRLF 处理是库的 Windows 兼容扩展，严格 POSIX shell（如 dash）把 CR 当普通字符；Git/MSYS 下的 shell（Bash/zsh 等）在 Windows 上会从脚本文本中剥掉 CR，属于其运行环境行为。Git Bash/MSYS 启动原生 Windows 程序时，MSYS 运行时还可能改写形似 Unix 路径的参数（如 `/c/...`、`^/`）；必要时设置 `MSYS2_ARG_CONV_EXCL=*` 或使用原生路径。
+- 换行：`\n` 与 `\r\n` 都算行尾，`\`+`\n`、`\`+`\r\n` 都是续行（包括双引号内部）；**孤立 CR 是普通字符**。未引用的 LF/CRLF 若后面还有非空、非注释词，会被视为第二条命令的边界并返回 `UnsupportedOperator`（位置指向首个换行符）；首尾/中间空行和纯注释行不构成命令。CRLF 处理是库的 Windows 兼容扩展，严格 POSIX shell（如 dash）把 CR 当普通字符；Git for Windows/MSYS 的 bash 在 Windows 上会从脚本文本中剥掉 CR（zsh/dash/ksh/mksh 等 MSYS shell 实测保留 CR，具体取决于运行时），属于其运行环境行为。Git Bash/MSYS 启动原生 Windows 程序时，MSYS 运行时还可能改写形似 Unix 路径的参数（如 `/c/...`、`^/`）；必要时设置 `MSYS2_ARG_CONV_EXCL=*` 或使用原生路径。
 - 引用：安全字符集 `[A-Za-z0-9@%+=:,./_-]` 之外一律单引号包裹，内部的 `'` 写成 `'\''`；**前导 `=` 无论其余字符是否安全都会加引号**，防止 zsh 默认 `EQUALS` 选项把 `=cmd` 展开成命令路径；**出现 `==` 或 `:=` 片段时也整词加引号**（如 `a==ls`、`--x==ls`、`a=b:c:=ls`），防止开启 `MAGIC_EQUAL_SUBST` 的 zsh 把赋值/冒号列表中的 `=cmd` 改写为命令路径。`quote_posix`/`quote_posix_mixed` 针对**参数位置**；程序名请用 `Shell::join(argv)` 或 `Command::render`，它们会对 POSIX/bash/zsh/ksh 保留字并集（`if`/`for`/`time`/`select`/`function`/`coproc`/`repeat`/`foreach`/`end`/`nocorrect`/`namespace` 等）、赋值词（`A=1`）以及**前导 `%` 的程序名**（防 zsh job spec）强制加引号。zsh 还会把 `noglob` 与 `-` 当作前置修饰符，即使加引号也不执行同名外部程序，因此程序位对这两个名字输出 `command 'noglob' …` / `command '-' …`，强制按外部可执行文件查找。
-- 已验证：本库的输出由真实 bash、dash、zsh、ksh、mksh、sh 与 Git Bash 按"恰好一个参数"展开后与原字符串逐字节相同（`scripts/verify_posix_shells.py` 逐个 shell 打印路径与版本号；`verified_cases_test.mbt` 表头记录生成时的单个 POSIX shell 与 PowerShell 版本）。
+- 已验证：本库的输出由真实 bash、dash、zsh、ksh、mksh、sh 与 Git Bash 按"恰好一个参数"展开后与原字符串逐字节相同（`scripts/verify_posix_shells.py` 逐个 shell 打印路径与可获得的版本信息；`verified_cases_test.mbt` 表头记录生成时的单个 POSIX shell 与 PowerShell 版本）。
 - 边界：shell 内建命令与别名仍会优先于同名外部程序（例如 bash ≥ 5.2 的 `%` job-control 内建、Debian/Ubuntu 构建的 mksh `time` 即使加引号仍按保留字处理（MSYS2 mksh 则解析为外部程序）、`builtin`/`command`/`exec`，即使在引号后也会遮蔽同名外部程序，已文档化）；`escape_posix_double_quoted` 会把 `!` 拆成 `"'!'"`（闭合双引号 + 单引号字面量 + 重新打开双引号），因此在交互式 Bash 与 zsh 的 history expansion（`!`）下也安全，但调用方必须保留外层双引号；`quote_posix` / `quote_posix_mixed` 使用单引号，不受影响。
 
 **Fish**（Linux / macOS / WSL / MSYS2）
@@ -228,7 +252,7 @@ shellwords: unknown option: --nope (put data that starts with `-` after `--`)
 - 引用：安全集 `[A-Za-z0-9_./:@+,-=]` 之外一律单引号包裹；Fish 单引号内只有 `\'` 与 `\\` 是转义，因此单引号和反斜杠都写成反斜杠转义，尾随反斜杠也不会吃掉闭合引号。`$`、`(`、`)`、`~`、`%`（如 `%self`、`%1`）、`*`、`?`、`{}`、`;`、`#` 等全部保守引用；空串为 `''`。
 - 程序位：普通程序按参数规则引用。含 `=` 的赋值形状程序名（如 `a=b`）强制单引号，避免 Fish 4 把它当作 `NAME=value command` 赋值前缀。Fish 即使在引号内仍会把 `!`、`if`、`time`、`command`、`builtin`、`exec`、`and`、`or`、`not` 等识别为关键字/关键字型内建，`.`、`source`、`eval` 也仍会按内建执行其参数；这些名字渲染为 `env 'time' ...` / `env '.' ...` / `env '!' ...`，强制查找同名外部可执行文件，避免把参数当 Fish 代码或信号执行。`echo` 等普通内建仍遵循内建优先边界。
 - 重定向：`> 'path'`，单引号内不做 `~`、通配或变量展开。
-- 环境：MSYS2 Fish 使用 Cygwin 风格路径；原生 Windows 反斜杠路径（如 `C:\...\python.exe`）请写成 `C:/.../python.exe` 或 `/c/...`，这是 Fish/MSYS 的路径语义，不是引用问题。
+- 环境：MSYS2 Fish 使用 Cygwin 风格路径；原生 Windows 反斜杠路径（如 `C:\...\python.exe`）请写成 `C:/.../python.exe` 或 `/c/...`，这是 Fish/MSYS 的路径语义，不是引用问题。MSYS2 运行时在启动原生 Windows 程序时还可能改写 `/c/...` 等形似 POSIX 路径的参数（`MSYS2_ARG_CONV_EXCL=*` 可关闭）；这是宿主环境行为，不是 Fish 引用规则。`Msys2` profile 仅指 MSYS2 的 POSIX shell，MSYS2 Fish 必须使用 `Fish` profile。
 - 已验证：`scripts/verify_fish.py` 在真实 Fish 4.0.2 上验证 86 个语料值、`render` argv、关键字程序名与字面 `~` 重定向；CI 的 Linux 作业会安装 Fish 并强制执行该脚本。
 
 **Windows cmd.exe**（`CreateProcess` + MSVCRT 参数解析，以及 `.bat`/`.cmd`）
@@ -236,7 +260,7 @@ shellwords: unknown option: --nope (put data that starts with `-` after `--`)
 - 含空格、制表符、双引号、cmd 元字符（`&`、`|`、`<`、`>`、`^`、`(`、`)`）或 token 分隔符（`;`、`,`、`=`）时整体加双引号；引号前的反斜杠串翻倍，结尾反斜杠翻倍（否则会吃掉收尾引号）。元字符在引号内按字面传递，因此 `a&b` 渲染为 `"a&b"`，`a^b` 渲染为 `"a^b"`。
 - 值本身含双引号时，再加一层 cmd.exe caret 转义（结构引号写成 `^"`，引号外语法字符写 `^x`），cmd.exe 去掉 caret 后交给 MSVCRT 的仍是正确的 `"..."` 参数。因此 `a"b&echo x` 不会让 `&` 脱离引号变成第二条命令。
 - 直接调用 `CreateProcess` 而不经过 `cmd.exe` 时用 `quote_create_process`；它只做纯 MSVCRT 编码，不处理 cmd 元字符。`Command::render_create_process()` / `render_create_process_args()` 生成 raw Windows 命令行。
-- 程序位：`if`/`for`/`rem` 等 cmd 语法字以及前导 `@`（cmd 的回显抑制前缀）由 `Command::render` 强制加引号，避免 `@foo` 被执行成 `foo`。需要强制引用时使用带 cmd caret 层的编码（不只是 MSVCRT 双引号），因此形如 `@x"&echo PWNED&rem "` 的程序名不会提前结束引号并执行 `&` 后的命令；直接 cmd 与 `.bat` 两条路径均有真实 `cmd.exe` 注入回归测试。
+- 程序位：`if`/`for` 等 cmd 语法字、所有以 `rem` 开头的名字（cmd 会把 `rem.x`/`rem+x`/`rem[x`/`rem]x` 等也当作 `rem` 注释吞掉）、前导 `@`（cmd 的回显抑制前缀）、前导 `:`（批处理标签，整行会被静默跳过）以及含 `/` 的相对/绝对路径（如 `sub/tool.exe`、`./tool.exe`、`C:/tools/tool.exe`；cmd 会把未引用的 `sub/tool.exe` 拆成程序 `sub` + 开关 `/tool.exe`，可能执行错误的 `sub.exe`）由 `Command::render`/`render_cmd_batch` 强制加引号。需要强制引用时使用带 cmd caret 层的编码（不只是 MSVCRT 双引号），因此形如 `@x"&echo PWNED&rem "` 的程序名不会提前结束引号并执行 `&` 后的命令；直接 cmd 与 `.bat` 两条路径均有真实 `cmd.exe` 注入与程序位回归测试。
 - 批处理：`quote_cmd_batch` / `Command::render_cmd_batch` 在 `quote_cmd` 基础上把所有 `%` 双写，使 `%1`、`%*`、`%0`、`%VAR%` 等在直接写入 `.bat`/`.cmd` 时保持字面量；含 `!` 的值要求批处理文件先执行 `setlocal DisableDelayedExpansion`。U+001A（Ctrl-Z）在批处理文件中是行/命令分隔符，放进引号或 caret 内都依旧生效：`quote_cmd_batch` 会剥离它，`render_cmd_batch` 会返回无害的 `rem` 行，`try_render(Cmd, batch=true)` 返回 `BatchControlCharacter`。
 - 已知限制与受检边界：`cmd.exe /c` 会在引号内也展开 `%VAR%`（延迟展开下还有 `!VAR!`），`quote_cmd` 不做该层转义；若需要字面量，请用批处理模式或在调用方预处理。`cmd.exe` 按行解析，引号内的 CR/LF 会截断命令行并可作为新命令行执行；因此受检 API `try_render_mode`/`try_render`/`Shell::try_join` 对 Cmd 目标中的 CR/LF（程序、参数、重定向路径）返回 `CmdLineBreak`，CLI `render`、`join`、`join --all` 直接拒绝；未检查的 `Command::render`/`render_redirect`/`Shell::join`/`join_args` 对 Cmd CR/LF 返回无害 `rem` 行 fail-closed，`quote_cmd` 仍只做词法引用，不能用于不可信 CR/LF。批处理未检查入口 `render_cmd_batch` 遇到 CR/LF/U+001A 返回无害 `rem` 行，`quote_cmd_batch` 剥离 CR/LF 与 U+001A。
 - 批处理转发限制：`.bat` 中使用 `%*`/`%1` 转发参数会触发批处理二次解析；`quote_cmd`/`quote_cmd_batch` 的输出不保证经这种转发后仍原样到达最终程序，包裹 `"` 与元字符组合可能截断/执行额外命令。对不可信参数应直接调用目标程序，避免经 `%*` 转发。
@@ -245,24 +269,25 @@ shellwords: unknown option: --nope (put data that starts with `-` after `--`)
 
 - 语言层：安全字符集之外一律单引号包裹；单引号内不做任何展开。除 ASCII `'` 外，PowerShell 也把 U+2018–U+201B（`‘’‚‛`）当作单引号定界符，这些字符与 `'` 一样同字符双写。
 - 参数类型：以 `-` 开头的值（参数名绑定）、整词 `.` / `..`（点源操作符）以及数字字面量形态（`123`、`.5`、`1e3`、`0x10`、`1kb` 等）同样加引号，避免绑定为开关或 Int32/Double 等非字符串类型。
-- 命令位：`Shell::join(argv)` 与 `Command::render(PowerShell)` 始终使用调用符与单引号程序名：`& 'moon' test`、`& 'C:\Program Files\tool.exe' '-x'`，避免关键字或数字表达式占据程序位；`Shell::join_args` 仅拼参数片段，不加调用符。
+- 命令位：`Shell::join(argv)` 与 `Command::render(PowerShell)` 始终使用调用符与单引号程序名：`& 'moon' test`、`& 'C:\Program Files\tool.exe' '-x'`，避免关键字或数字表达式占据程序位；`Shell::join_args` 仅拼参数片段。程序路径以 `~` 开头（`~/tool.exe`、`~user/tool.exe`）时会像重定向路径一样先加 `./`（`& './~/tool.exe'`），因为 PowerShell 命令发现不会把 `~` 开头当作字面相对路径，直接 `& '~/tool.exe'` 会报 `CommandNotFoundException`；该规则同时适用于语言层和 `render_powershell_native`。
 - 原生 `.exe`：`Command::render_powershell_native(redirect?)` 在运行时按版本分支。**PowerShell 7.3+** 使用单引号字面量，并在生成的外层 `& { ... }` 子作用域内临时设置 `$PSNativeCommandArgumentPassing = 'Standard'`：即使用户环境是 `Windows`（Windows 默认，仍会对 `cmd.exe`/`cscript.exe`/`find.exe`/`sqlcmd.exe`/`wscript.exe` 与 `.bat`/`.cmd`/`.js`/`.wsf`/`.vbs` 使用旧的有损传参）或 `Legacy`，也能得到精确 argv；退出作用域后自动恢复调用方偏好。**Windows PowerShell 5.1 与 PowerShell 7.0–7.2** 使用 stop-parsing 旧分支：不含 `|`/`&&` 的命令用标准 MSVCRT 编码（CRT 与 `CommandLineToArgvW` 两类目标均已实测）；含 `|` 或 PowerShell 7 仍会识别的链式运算符 `&&` 的命令改用 PowerShell 感知的双引号编码，确保运算符留在 PowerShell 引号状态内（对 CRT/UCRT 目标安全，`CommandLineToArgvW` 在同时含 ASCII `"` 与这些运算符时可能跨参数合并，精确场景请用 raw 回退）；含非 ASCII Unicode 空格（U+00A0、U+1680、U+2000–U+200A、U+202F、U+205F、U+3000）的参数额外加双引号，避免旧分词器裁掉首个参数的前导空格。参数含 U+2018–U+201E 或 CR/LF、VT/FF、NEL/LS/PS 等行分隔符时，旧分支回退到语言层单引号字面量（所有版本均无命令注入；PS7.3+ 仍走精确的 Standard 分支；PS5.1/7.0–7.2 受旧 marshaling 对空参数/内嵌引号等限制）。平台边界：旧 stop-parsing 分支仍会展开 `%VAR%`；PowerShell 7 原生命令处理器会吞掉**恰为 `--%`** 的单个参数；`try_render_mode(PowerShell, Native)` 对任何 `%`、`--%`、smart quotes 与行分隔符返回 `PowerShellNativeUnsupported`（跨版本保守契约）。生成的包装块会把 PowerShell 管道输入经 `$input` 转发给内部原生命令，同时在没有管道输入时保留 OS 级 stdin；**PS5.1 / 7.0–7.2 在存在 PowerShell 管道输入时**为转发 `$input` 会改用语言层单引号调用（`Invoke-Expression` 不接收管道输入），空参数/内嵌引号因此受旧 marshaling 限制，PS7.3+ 仍精确；需要旧版本管道输入下也保持精确 argv 时请用 raw API。管道输入经 PowerShell 对象层转发意味着 **PowerShell 7.4+ 的原生到原生原始字节管道**在任一方向涉及带参数包装命令时（无论它在上游还是下游）都会被解码/按行重编码（CRLF 规范化、非 UTF-8 字节替换为 U+FFFD）；无参数渲染保持直接调用，不受此影响。需要原生到原生字节精确时请直接 `render(Shell::PowerShell)` 调用原生程序或使用 `render_create_process`。由于 PowerShell 在调用 `& { ... }` 后会重置 `$?`，判断原生退出码请使用 `$LASTEXITCODE`。
 - 精确 raw 回退：若参数落入上述原生边界，使用 `Command::render_create_process()` / `render_create_process_args()` 配合 `Start-Process -ArgumentList` 或 .NET `ProcessStartInfo.Arguments`（会改变 PowerShell 管道/流语义），或由 .NET 直接调用。普通 cmdlet/函数/脚本继续用 `render(Shell::PowerShell)`，不要用 native 版本。
 - 重定向：PowerShell 的 `>` 即使在路径加单引号后仍按 provider 通配符解析，因此路径含 `[`/`]`/`*`/`?` 时改用 `Out-File -LiteralPath`。PowerShell 也会在单引号和 `-LiteralPath` 内展开路径开头的 `~`，所以渲染器会先给这种相对路径加 `./`（`~/out.txt` → `'./~/out.txt'`），确保写入当前目录下字面名为 `~` 的目录而不是用户主目录。显式 provider 限定路径（如 `FileSystem::...`）保留 PowerShell 的 provider 语义，不做 `./` 改写；含冒号的相对路径（如 `12:30.log`）同样会被 PowerShell 当作 drive/provider 限定路径，Unix 上要写这种字面文件名请在调用前自行加 `./`（`./12:30.log`）。`[`/`]` 在 Windows 是合法文件名字符，会写入字面文件；`*`/`?` 在 Windows 不是合法文件名字符，运行时会报 `Illegal characters in path.`（不覆盖其他文件，fail-closed）。原生渲染器把 `>` 放在内层原生命令上，PowerShell 7.4+ 的原始字节重定向不会被外层包装块规范化；`Out-File` 路径仍按 PowerShell 文本管道语义写出（编码/换行由 PowerShell 决定）。
+- 字节语义警告：PowerShell 5.1 的 `>` 会把原生输出按文本解码并写成 UTF-16LE；PowerShell 7.4+ 普通路径的 `>` 可保留原始字节，但路径含 `[`/`]`/`*`/`?` 时会切换到 `Out-File -LiteralPath`，按文本管道重编码（非法字节会变成 U+FFFD）。需要精确字节输出时请使用 .NET `ProcessStartInfo.RedirectStandardOutput`、`Start-Process -RedirectStandardOutput` 等原生进程重定向，或 `render_create_process`；不要依赖 PowerShell `>`/`Out-File` 重定向保留二进制数据。`Command::render_profile` 只生成语言层命令；需要 PowerShell 原生参数或批处理 `%` 双写时请用 `Command::try_render_profile(profile, mode)`（或 CLI 的 `--native`/`--batch`）。
 
 ## 验证方式
 
-除了常规单测，仓库有六个针对真实 shell 的验证脚本、一个发布一致性检查与一组属性测试，都可以复现：
+除了常规单测，仓库有六个针对真实 shell 的验证脚本、一个发布一致性检查、Python 辅助脚本单元测试与一组属性测试，都可以复现：
 
 1. **主引用 oracle**：`scripts/verify_against_shell.py` 取 86 个刁钻输入（空串、纯空格、单/双引号及其组合、反斜杠串、`$`、反引号、分号、管道、`\n`、`\t`、尾随 NBSP/U+3000、CJK、emoji、数字形态、`+1`/`+1e3`、U+2018–U+201E 全部弯引号、zsh 前导 `=` 与 `a==ls`、PowerShell `x&&Set-Content`……），让本库生成引用形式，交给真实 shell 展开，再逐字节比对，并把通过的结果写成 `verified_cases_test.mbt` 表格测试。`--check` 只接受该参数；正文（第一个 `///|` 之后）逐字符比对，头部原样记录本机 shell 版本、不参与跨机器比较；表格过期即失败。POSIX 侧用 `set --` 检查**恰好一个参数**后按字节读回；PowerShell 侧把引用结果贴在参数位置（`ValueFromRemainingArguments`）验证 PowerShell 语言层的字符串绑定及类型。
-2. **多 POSIX shell 矩阵**：`scripts/verify_posix_shells.py` 自动发现 bash / dash / zsh / ksh / mksh / sh / Git Bash / MSYS2，逐个打印实际路径与版本并用同一语料 roundtrip，专门防止 zsh `EQUALS` 与 `MAGIC_EQUAL_SUBST` 之类的方言扩展漏网（发现 zsh 时额外在 `setopt MAGIC_EQUAL_SUBST` 下重跑语料）。Windows 上优先真实 Git/MSYS 运行时并过滤 WSL `bash.exe` 启动器，同时从运行中的 MSYS2 Python（`ucrt64`/`mingw64`/`clang64`/`msys` 前缀）、`MSYSTEM_PREFIX` 与常见安装目录自动推断 MSYS2 root；`--require bash,dash,zsh,ksh,mksh,sh` 可在缺任一目标时失败，`MSYS2_ROOT` / `SHELLWORDS_POSIX_SHELLS` 可指定非标准安装位置。运行 oracle 时会移除 `BASH_ENV`/`ENV`/`ZDOTDIR`/`SHELLOPTS`/`BASHOPTS`/`POSIXLY_CORRECT`，并给 bash 加 `--noprofile --norc`、给 zsh 加 `-f`，避免本机启动文件污染结果。
+2. **多 POSIX shell 矩阵**：`scripts/verify_posix_shells.py` 自动发现 bash / dash / zsh / ksh / mksh / sh / Git Bash / MSYS2，逐个打印实际路径与可获得的版本信息并用同一语料 roundtrip，专门防止 zsh `EQUALS` 与 `MAGIC_EQUAL_SUBST` 之类的方言扩展漏网（发现 zsh 时额外在 `setopt MAGIC_EQUAL_SUBST` 下重跑语料）。Windows 上优先真实 Git/MSYS 运行时并过滤 WSL `bash.exe` 启动器，同时从运行中的 MSYS2 Python（`ucrt64`/`mingw64`/`clang64`/`msys` 前缀）、`MSYSTEM_PREFIX` 与常见安装目录自动推断 MSYS2 root；`--require bash,dash,zsh,ksh,mksh,sh` 可在缺任一目标时失败，`MSYS2_ROOT` / `SHELLWORDS_POSIX_SHELLS` 可指定非标准安装位置。运行 oracle 时会移除 `BASH_ENV`/`ENV`/`ZDOTDIR`/`SHELLOPTS`/`BASHOPTS`/`POSIXLY_CORRECT` 以及所有 `BASH_FUNC_*` 导出函数环境项，并给 bash 加 `--noprofile --norc`、给 zsh 加 `-f`，避免本机启动文件或导出函数污染结果。
 3. **POSIX 切分 oracle**：`scripts/verify_split.py` 用 40+ 条静态简单命令（引号、反斜杠、续行、`#` 注释、空参数、CJK/emoji、错误位置）调用 CLI `split --json`，并把同一输入交给真实 bash / dash / zsh / ksh / mksh / sh 的 `__sw_probe` 函数，对比实际 argv；CLI-only 用例覆盖 CRLF 扩展与关闭注释时的字面 `#`，错误语料断言退出码 2 与精确错误位置。
 4. **Fish oracle**：`scripts/verify_fish.py` 在真实 `fish --no-config` 中验证 86 个语料值的 `quote --shell fish` 单参数 roundtrip、`render --shell fish` 的 argv 保真（含注入形状参数）、关键字程序名经 `env` 解析，以及 `~/out.txt` 写入当前目录字面 `~` 目录而不是主目录。CI Linux 作业安装并强制运行；Windows 可使用 MSYS2 Fish（脚本自动发现 `SHELLWORDS_FISH`/`MSYS2_ROOT`）。
-5. **cmd.exe 独立 oracle**：`scripts/verify_cmd_argv.py`（Windows）把 `quote_cmd` 的结果交给真实 `cmd.exe /c`，由 Python 打印实际收到的 argv 再逐字节比对；前缀用 `subprocess.list2cmdline` 这个独立实现引用，避免自证。除了单值，还会把每个值与含元字符的哨兵参数前后拼接、并验证含 `"` 值后的重定向，覆盖跨参数引号状态与重定向劫持。`%VAR%` 展开（展开后按空白切成多个 argv）与 LF 截断（只保留首行）是 cmd.exe 的固有边界，脚本对白名单逐项断言**精确的预期损失结果**，其他任何偏差都失败；白名单用例重新完整通过时会报 stale 并失败。各脚本都会校验 CLI 返回数组长度与输入语料一致，防止静默缩短矩阵。
-6. **命令渲染 oracle**：`scripts/verify_render_argv.py` 通过 CLI `render` 生成整条命令并在真实 shell 执行：验证程序位保留字/赋值词/zsh `repeat`/前导 `%`/zsh 前置修饰符 `noglob` 与 `-`/cmd `@foo`（临时目录里的假程序），验证 cmd `cmd.exe /c` 直连与批处理 `%`/`!` 模式、`@` 程序名内嵌引号注入回归（检查 `pwned-program.txt` 不存在）、重定向目标（含 PowerShell `a[b].txt` 字面路径与 `~/...` 字面 `~` 路径），以及 PowerShell 5.1 与跨平台 pwsh 7 的语言层与原生 `.exe` argv 渲染（pwsh 7.3+ 分别覆盖默认、`Legacy` 与 `Standard` 参数传递模式；无 `|`/`&&`、含 `|` 与含 `&&` 的编码路径都覆盖；Windows 上额外用真实 `.cmd` 包装器与 `cmd.exe /d /s /c` 验证 PowerShell `Windows` 模式不再破坏旧传参目标）。还会断言 CLI 对 batch Ctrl-Z、cmd CR/LF（`render`/`join`/`join --all`，含批处理）与 PowerShell native smart quote 输入返回非零退出码，并在 cmd 直连与批处理中验证 `@` 程序名注入（含 redirect 变体）无副作用（`%VAR%`/`--%` 等参数平台边界按文档跳过）。POSIX 渲染覆盖完整语料（含 `%` 与换行值）；Windows 之外的 cmd 检查默认直接失败，需要 `--allow-skip` 显式确认跳过（`--require-cmd` 仅适用于 Windows）。Linux/macOS 上会实际发现 `pwsh` 并执行语言层、native 与重定向测试；`--require-posix` / `--require-pwsh` / `--require-powershell5` 用于 CI 严格门禁，缺目标时不再静默通过。
+5. **cmd.exe 独立 oracle**：`scripts/verify_cmd_argv.py`（Windows）把 `quote_cmd` 的结果交给真实 `cmd.exe /d /c`（`/d` 关闭 AutoRun 注册表命令），由 Python 打印实际收到的 argv 再逐字节比对；前缀用 `subprocess.list2cmdline` 这个独立实现引用，避免自证。除了单值，还会把每个值与含元字符的哨兵参数前后拼接、并验证含 `"` 值后的重定向，覆盖跨参数引号状态与重定向劫持。`%VAR%` 展开（展开后按空白切成多个 argv）与 LF 截断（只保留首行）是 cmd.exe 的固有边界，脚本对白名单逐项断言**精确的预期损失结果**，其他任何偏差都失败；白名单用例重新完整通过时会报 stale 并失败。各脚本都会校验 CLI 返回数组长度与输入语料一致，防止静默缩短矩阵。
+6. **命令渲染 oracle**：`scripts/verify_render_argv.py` 通过 CLI `render` 生成整条命令并在真实 shell 执行：验证程序位保留字/赋值词/zsh `repeat`/前导 `%`/zsh 前置修饰符 `noglob` 与 `-`/cmd `@foo`、`rem.x`/`rem+x`/`rem[x`/`rem]x`/`remx` 前缀（临时目录里的假程序，直连与批处理两条路径）、cmd 相对正斜杠路径 `sub/tool.cmd`（同时放置诱饵 `sub.cmd`，断言只执行 `sub/tool.cmd`），以及 PowerShell 字面 `~/tool.cmd` 程序路径（语言层与 native，PS5.1 与 pwsh 7），验证 cmd `cmd.exe /d /c` 直连与批处理 `%`/`!` 模式、`@` 程序名内嵌引号注入回归（检查 `pwned-program.txt` 不存在）、重定向目标（含 PowerShell `a[b].txt` 字面路径与 `~/...` 字面 `~` 路径），以及 PowerShell 5.1 与跨平台 pwsh 7 的语言层与原生 `.exe` argv 渲染（pwsh 7.3+ 分别覆盖默认、`Legacy` 与 `Standard` 参数传递模式；无 `|`/`&&`、含 `|` 与含 `&&` 的编码路径都覆盖；Windows 上额外用真实 `.cmd` 包装器与 `cmd.exe /d /s /c` 验证 PowerShell `Windows` 模式不再破坏旧传参目标）。还会断言 CLI 对 batch Ctrl-Z、cmd CR/LF（`render`/`join`/`join --all`，含批处理）与 PowerShell native smart quote 输入返回非零退出码，并在 cmd 直连与批处理中验证 `@` 程序名注入（含 redirect 变体）无副作用（`%VAR%`/`--%` 等参数平台边界按文档跳过）。POSIX 渲染覆盖完整语料（含 `%` 与换行值）；Windows 之外的 cmd 检查默认直接失败，需要 `--allow-skip` 显式确认跳过（`--require-cmd` 仅适用于 Windows）。Linux/macOS 上会实际发现 `pwsh` 并执行语言层、native 与重定向测试；`--require-posix` / `--require-pwsh` / `--require-powershell5` 用于 CI 严格门禁，缺目标时不再静默通过。
 7. **属性测试**：用 `moonbitlang/core/quickcheck` 随机生成任意字符串与 argv，验证
    `split(join(argv))` 与 `argv` 一致（程序名为 zsh 需要 `command` 前缀的 `noglob`/`-` 时，期望结果显式包含该前导 `command` 词）、`split(quote(x)) == [x]`、以及"切分→再拼接→再切分"的稳定性（同样处理 `command` 前缀）；另有固定用例覆盖 `["-", "x"]`、`["noglob", "x"]` 与参数位 `-`/`noglob` 不受影响。
-8. **发布一致性**：`scripts/check_release.py` 校验 `moon.mod` 版本、README 安装片段、`CHANGELOG.md` 顶层条目与 tag/ref 一致；CI 的 package 作业在 `GITHUB_REF` 为 tag 时执行该检查。
+8. **发布一致性**：`scripts/check_release.py` 校验 `moon.mod` 版本、README 的 `moonbit` 安装代码块（不接受全文任意位置的版本字样）、`CHANGELOG.md` 顶层条目与 tag/ref 一致；`--require-clean` 额外要求 `git status --porcelain --untracked-files=all` 为空，避免 `moon package`/`moon publish` 收录未跟踪的临时文件。CI 的 package 作业在 `GITHUB_REF` 为 tag 时执行该检查。`scripts/test_scripts.py` 为 oracle 环境隔离与发布检查提供负向单元测试。
 
 ```bash
 # 重新跑主引用比对并刷新 verified_cases_test.mbt
@@ -288,8 +313,11 @@ python3 scripts/verify_render_argv.py --require-posix --require-pwsh --allow-ski
 python scripts/verify_cmd_argv.py
 python scripts/verify_render_argv.py --require-posix --require-pwsh --require-powershell5 --require-cmd
 
-# 发布版本一致性（moon.mod / README / CHANGELOG / 可选 tag）
-python3 scripts/check_release.py --tag v0.6.1
+# 发布版本一致性（moon.mod / README 安装块 / CHANGELOG / 可选 tag；发布前加 --require-clean）
+python3 scripts/check_release.py --tag v0.7.0 --require-clean
+
+# Python 辅助脚本单元测试（CI 也会运行）
+python3 -m unittest discover -s scripts -p "test_*.py"
 ```
 
 ## 测试与覆盖率
@@ -302,9 +330,9 @@ moon coverage analyze -p sjq497/shellwords
 # => All source files are fully covered
 ```
 
-当前：**模块共 96 个测试全部通过（库包 78 个 + CLI 包 18 个；根目录 `moon test` 的 96 已包含 CLI 包）**，核心包 `sjq497/shellwords` **行覆盖 100%**（`cmd/main` 与 `examples` 属于可执行包，未计入覆盖率门槛）。
+当前：**模块共 103 个测试全部通过（库包 83 个 + CLI 包 20 个；根目录 `moon test` 的 103 已包含 CLI 包）**，核心包 `sjq497/shellwords` **行覆盖 100%**（`cmd/main` 与 `examples` 属于可执行包，未计入覆盖率门槛）。
 
-CI（[`.github/workflows/ci.yml`](https://github.com/sjq497/moonbit-shellwords/blob/main/.github/workflows/ci.yml)）在三个操作系统上跑 `moon check --deny-warn`、`moon fmt` + `moon info` 后 `git diff` 干净、`moon test --target all`（debug 与 release）；另有独立作业：构建并运行示例、覆盖率门槛、Linux 真实 shell 比对（bash/dash/zsh/ksh/mksh/sh + Fish + pwsh 7 + split oracle）、macOS 真实 shell 比对（bash/zsh/sh + 强制 pwsh 7 + split oracle）、cmd.exe 验证（真实 cmd / Windows PowerShell 5.1 / pwsh 7 / Git Bash/MSYS + split oracle）、发布包归档烟测（版本一致性检查 + `moon package` 后检查 zip 清单、解压运行测试与示例）；tag `v*` 也会触发 CI。
+CI（[`.github/workflows/ci.yml`](https://github.com/sjq497/moonbit-shellwords/blob/main/.github/workflows/ci.yml)）在三个操作系统上跑 `moon check --deny-warn`、`moon fmt` + `moon info` 后检查已跟踪 diff 与未跟踪 `.mbti`、`moon test --target all`（debug 与 release）；另有独立作业：Python 辅助脚本单测、构建并运行示例（含 `init` 与 `--shell auto` fail-closed 烟测）、覆盖率门槛、Linux 真实 shell 比对（bash/dash/zsh/ksh/mksh/sh + Fish + pwsh 7 + split oracle）、macOS 真实 shell 比对（bash/zsh/sh + 强制 pwsh 7 + split oracle）、cmd.exe 验证（真实 cmd / Windows PowerShell 5.1 / pwsh 7 / Git Bash/MSYS + split oracle）、发布包归档烟测（版本一致性 + clean-tree 检查 + `moon package` 后检查 zip 清单、解压运行测试与示例）；tag `v*` 也会触发 CI。
 
 ## 项目结构
 
@@ -321,9 +349,9 @@ CI（[`.github/workflows/ci.yml`](https://github.com/sjq497/moonbit-shellwords/b
 ├── command.mbt                  # Command 数据与不可变构造器（字段私有）
 ├── *_test.mbt                   # 行为测试、属性测试、profile/渲染模式与真实 shell 验证表
 ├── cmd/main/                    # 可运行 CLI：main 执行层、options 解析、target 解析、json 输出
-├── cmd/main/env.mbt             # 平台感知 EnvSnapshot（POSIX 大小写敏感 / Windows 折叠、原始存在性）
+├── cmd/main/env.mbt             # 平台感知 EnvSnapshot（POSIX 大小写敏感 / Windows 折叠）
 ├── cmd/main/options.mbt         # 选项解析、子命令校验与动态帮助文本
-├── cmd/main/target.mbt          # Target 元数据、shell 选择与 fail-closed auto 检测
+├── cmd/main/target.mbt          # Target 元数据、shell 选择与显式 SHELLWORDS_SHELL 的 auto 解析
 ├── cmd/main/json.mbt            # 确定性 JSON 输出辅助
 ├── cmd/main/main.mbt            # 纯 run_text -> CliResult 执行管线与进程入口
 ├── examples/                    # 最小可运行示例（moon run examples）
@@ -335,6 +363,7 @@ CI（[`.github/workflows/ci.yml`](https://github.com/sjq497/moonbit-shellwords/b
 ├── scripts/verify_render_argv.py
 ├── scripts/shell_oracle_env.py
 ├── scripts/check_release.py
+├── scripts/test_scripts.py      # Python 辅助脚本单元测试（oracle 隔离 / 发布检查）
 ├── verified_cases_test.mbt      # 由 verify_against_shell.py 生成，请勿手改
 └── .github/workflows/ci.yml     # 三系统测试、真实 shell 对拍、打包烟测
 ```
@@ -346,11 +375,12 @@ CI（[`.github/workflows/ci.yml`](https://github.com/sjq497/moonbit-shellwords/b
 - **NUL（U+0000）与 cmd CR/LF/U+001A**：`split`/`split_with` 以 `NulByte` 拒绝 NUL；`Command::try_render_mode`/`try_render`（统一覆盖重定向、PowerShell 原生与批处理模式）与 `Shell::try_join` 以 `RenderError::{NulInProgram, NulInArgument, NulInPath}` 拒绝 NUL，并对 Cmd 目标的程序、参数与重定向路径以 `CmdLineBreak` 拒绝 CR/LF；批处理模式以 `BatchControlCharacter` 拒绝 U+001A。PowerShell native 模式对**程序与参数**以 `PowerShellNativeUnsupported` 拒绝 CR/LF、VT/FF、NEL/LS/PS 等行分隔符、`%`、`--%` 与 U+2018–U+201E；重定向路径不经过原生命令行参数层，始终以单引号字面量追加在 stop-parsing 片段之外，因此只需 NUL 检查（`~` 前缀由 `./` 中和）。CLI 的 `quote`、`render`、`join` 与 `quote/join --all` 都走受检路径（`quote` 拒绝 NUL 与 cmd 列中的 CR/LF/U+001A；`render --shell cmd` 也拒绝 U+001A，避免生成的命令片段写入 `.cmd` 后变成第二条命令）。`quote_*` 仍是纯词法变换，不检查 OS argv 可表示性；任何 OS 命令行都不可携带 NUL。
 - **cmd `%VAR%` / `!VAR!` 与批处理**：`cmd.exe /c` 会在引号内也展开 `%NAME%` 与延迟展开下的 `!NAME!`，`quote_cmd` 不做该层转义。`quote_cmd_batch`/`Command::render_cmd_batch` 把所有 `%` 双写以适配直接写入 `.bat`/`.cmd`；含 `!` 的值要求 `setlocal DisableDelayedExpansion`。U+001A 是批处理文件的行/命令分隔符，`try_render(Cmd, batch=true)` 以 `BatchControlCharacter` 报错，未检查的 `quote_cmd_batch` 剥离该字符、`render_cmd_batch` 返回 `rem` 安全行。`.bat` 内用 `%*`/`%1` 转发参数会二次解析，任何引用器都难以保证 `"`+元字符组合原样到达，调用方应避免用 `%*` 转发不可信参数。
 - **PowerShell 语言层与原生命令**：`quote_powershell`、`Shell::PowerShell`、`Command::render(PowerShell)` 保证语言层字面量（函数、cmdlet、脚本参数），在 PS5.1 与 pwsh 7 均验证，且对 U+2018–U+201E 弯引号安全。原生 `.exe` 使用 `render_powershell_native`：PowerShell 7.3+ 在生成块内临时把 `$PSNativeCommandArgumentPassing` 设为 `Standard`（因此 `Windows`/`Legacy` 偏好下的 `cmd.exe`、`find.exe`、`.cmd`/`.bat` 等旧传参目标也能收到精确 argv，退出块后恢复调用方偏好）；PS5.1 与 PowerShell 7.0–7.2 走 stop-parsing，其中不含 `|`/`&&` 的命令用标准 MSVCRT 编码（兼容 CRT 与 `CommandLineToArgvW`），含 `|` 或 `&&` 的命令用 PowerShell 感知的双引号编码（避免 `&&` 在 PS7 中被当作链式管道执行；CRT/UCRT 安全，`CommandLineToArgvW` 与 ASCII `"` 组合时存在跨参数合并边界），含 Unicode 空格的参数加双引号防止旧分词器裁剪。含 U+2018–U+201E 或 CR/LF、VT/FF、NEL/LS/PS 等行分隔符时，旧分支回退到语言层单引号字面量（无注入；PS7.3+ 精确，PS5.1/7.0–7.2 受旧 marshaling 限制）。残余平台边界：旧 stop-parsing 分支展开 `%VAR%`；PowerShell 7 原生调用吞掉**恰为 `--%`** 的单个参数。包装块会把 PowerShell 管道输入转发给内部原生命令并保留 OS 级 stdin；`& { ... }` 会重置 `$?`，原生退出码请读 `$LASTEXITCODE`。命中这些边界时用 `render_create_process` / `render_create_process_args` 配合 `Start-Process -ArgumentList` 或 `ProcessStartInfo.Arguments`（会改变 PowerShell 管道/流语义）；`try_render_mode(PowerShell, Native)` 会以 `PowerShellNativeUnsupported` 报告可移植性边界。
-- **PowerShell 重定向**：`*`/`?`/`[`/`]` 会触发 `Out-File -LiteralPath`；路径开头的 `~` 即使加单引号或在 `-LiteralPath` 中也会被 PowerShell 展开为主目录，因此先加 `./` 变成字面相对路径。`[`/`]` 是合法 Windows 文件名字符，会写字面文件；`*`/`?` 在 Windows 非法，运行时 fail-closed 报错且不覆盖邻居文件。原生渲染器把 `>` 放在内层原生命令上，PowerShell 7.4+ 的原始字节重定向不会被外层包装块改写；`Out-File` 路径仍按文本管道语义写出。
-- **程序位与 shell 内建/别名**：`Shell::join(argv)` 与 `Command::render` 使用同一个渲染器处理 POSIX 保留字/赋值词、zsh 的 `noglob`/`-` 前置修饰符、Fish 关键字程序名（经 `env` 强制外部查找）、cmd 语法字/前导 `@`、PowerShell 关键字/数字表达式；但 shell 内建命令与别名仍会优先于同名外部程序（`builtin`/`command`/`exec`、bash 的 `%`、Fish 的 `echo` 等）。`command` 前缀只能绕过函数与 zsh 默认内建，不能绕过 bash/dash/mksh 的内建（`command 'echo'` 仍执行内建 `echo`）；需要强制某个外部可执行文件时请传入绝对路径，或使用外部启动器（如 `env`）。`Shell::join_args` 仅拼参数片段。
-- **目标与模式分层**：`Shell` 是引用方言，`ShellProfile` 是具体终端 profile；`RenderMode` 是显式渲染模式，CLI 在解析阶段只做语法校验，在拿到 `Target` 后用 `supports_native`/`supports_batch` 与 `try_render_mode` 做能力校验。CLI 执行管线是纯函数 `run_text(args, env : EnvSnapshot) -> CliResult`；`EnvSnapshot` 区分原始存在性（如空白 `PROMPT`）、trim 后的选择器值与平台大小写规则，`main` 只负责读取进程环境、输出与退出码，便于进程内覆盖错误分支。`--shell auto` 采用正向证据 + fail-closed：只在干净 PowerShell 环境中由 `PSModulePath` 推断 PowerShell，其余终端一律要求显式目标。
-- **Command 封装**：`Command` 字段私有，`arg`/`args` 复制 argv，`argv()` 返回副本；涉及 NUL 的可失败路径使用 `try_render_mode` / `try_render` / `try_join`。
-- **错误而非静默修复**：未闭合引号、结尾反斜杠、未引用的 shell 运算符、NUL、缺少目标 shell、模式与目标不匹配都返回明确错误，避免"看起来跑通了"的隐性错误。
+- **PowerShell 重定向**：`*`/`?`/`[`/`]` 会触发 `Out-File -LiteralPath`；路径开头的 `~` 即使加单引号或在 `-LiteralPath` 中也会被 PowerShell 展开为主目录，因此先加 `./` 变成字面相对路径。`[`/`]` 是合法 Windows 文件名字符，会写字面文件；`*`/`?` 在 Windows 非法，运行时 fail-closed 报错且不覆盖邻居文件。原生渲染器把 `>` 放在内层原生命令上，PowerShell 7.4+ 的原始字节重定向不会被外层包装块改写；但 `Out-File` 路径（含通配符字符）以及 PowerShell 5.1 的 `>` 都是文本语义，会重编码字节；需要精确二进制输出请使用 .NET/`Start-Process` 的原生重定向或 `render_create_process`。
+- **程序位与 shell 内建/别名**：`Shell::join(argv)` 与 `Command::render` 使用同一个渲染器处理 POSIX 保留字/赋值词、zsh 的 `noglob`/`-` 前置修饰符、Fish 关键字程序名（经 `env` 强制外部查找）、cmd 语法字/前导 `@`/标签 `:`/`rem` 前缀/含 `/` 的路径、PowerShell 关键字/数字表达式与字面 `~` 路径（加 `./` 前缀）；但 shell 内建命令与别名仍会优先于同名外部程序（`builtin`/`command`/`exec`、bash 的 `%`、Fish 的 `echo` 等）。`command` 前缀只能绕过函数与 zsh 默认内建，不能绕过 bash/dash/mksh 的内建（`command 'echo'` 仍执行内建 `echo`）；需要强制某个外部可执行文件时请传入绝对路径，或使用外部启动器（如 `env`）。`Shell::join_args` 仅拼参数片段。
+- **目标与模式分层**：`Shell` 是引用方言，`ShellProfile` 是具体终端 profile；`RenderMode` 是显式渲染模式，CLI 在解析阶段只做语法校验，在拿到 `Target` 后用 `supports_native`/`supports_batch` 与 `try_render_mode` 做能力校验。`Command::render_profile` 始终是语言层；profile-first 的严格模式入口是 `Command::try_render_profile(profile, mode)`。CLI 执行管线是纯函数 `run_text(args, env : EnvSnapshot) -> CliResult`；`EnvSnapshot` 按平台大小写规则读取显式 `SHELLWORDS_SHELL`，`main` 只负责读取进程环境、输出与退出码，便于进程内覆盖错误分支。`--shell auto` 只解析显式 `SHELLWORDS_SHELL`（不读取 `PSModulePath`/`PROMPT`/`SHELL`/`SHLVL`/`MSYSTEM` 做推断），因此对所有 shell 都 fail-closed；`init --shell <target>` 输出对应终端的设置行，简化显式配置。
+- **Command 封装**：`Command` 字段私有，`arg`/`args` 复制 argv，`argv()` 返回副本；涉及 NUL 的可失败路径使用 `try_render_mode` / `try_render_profile` / `try_join`。
+- **Unicode 边界**：输入应为良构 Unicode 字符串。孤立 UTF-16 代理项（如 JS argv 中的 `U+D800`）不是合法 Unicode 标量，JS 后端运行库会在进入库前或 UTF-8 输出时替换为 `U+FFFD`；这不是引用规则可以保留或逆转的内容。
+- **错误而非静默修复**：未闭合引号、结尾反斜杠、未引用的 shell 运算符、NUL、缺少目标 shell，以及严格入口 `try_render_mode`/`try_render_profile` 与 CLI 中的模式/目标不匹配都返回明确错误，避免"看起来跑通了"的隐性错误；兼容入口 `try_render` 保留忽略不相关 flag 的历史语义，新代码应使用严格入口。
 
 ## 从源码构建
 
@@ -362,15 +392,15 @@ moon test --target all
 moon run examples
 ```
 
-需要 MoonBit 工具链（本仓库在 `moon 0.1.20261207` / `moonc v1.0.0-rc2` 上验证；更早版本未做兼容矩阵测试）。
+需要 MoonBit 工具链（本仓库在 `moon 0.1.20261207` / `moonc v1.0.0-rc2` 上验证；更早版本未做兼容矩阵测试）。CI 的 `setup-moonbit` 步骤使用上游 `latest` 通道并在日志打印 `moon version --all`；发布前请以本机实际版本与上述记录为准。
 
 > Windows 提示：MoonBit 的 native 后端在 Windows 上只支持 MSVC 工具链；若机器只安装了 MSYS2/MinGW 的 `gcc`（`moon` 的 `cc` 解析到 gcc），native 构建会报 `Currently only MSVC is supported on Windows`，此时请安装 Visual Studio Build Tools（MSVC）并让 `moon` 使用 MSVC，或改用 wasm / wasm-gc / js 后端。仓库路径包含非 ASCII 字符还可能额外触发 C 编译器路径编码问题，因此在本机跑 native 时建议同时使用纯 ASCII 路径。
 
 ## 发布流程
 
 1. 同步更新 `moon.mod` 的 `version`、README 的安装版本与 `CHANGELOG.md` 对应条目。
-2. 运行完整检查：`moon fmt`、`moon info`、`moon check --deny-warn`、各后端 `moon test`、覆盖率门槛与 `scripts/verify_*.py` 真 shell 对拍。
-3. 确认 `moon whoami` 为发布账号，先运行 `moon publish --dry-run` 验证打包与解压检查，再执行 `moon publish`。mooncakes 版本一经发布不可覆盖，因此必须先递增版本号。
+2. 运行完整检查：`moon fmt`、`moon info`、`moon check --deny-warn`、各后端 `moon test`、覆盖率门槛、`python -m unittest discover -s scripts -p "test_*.py"` 与 `scripts/verify_*.py` 真 shell 对拍。
+3. 确认 `moon whoami` 为发布账号；提交全部改动并确保 `python scripts/check_release.py --tag vX.Y.Z --require-clean` 通过。`moon package`/`moon publish` 会收录未跟踪且未被 `.gitignore` 忽略的文件，因此必须从干净 checkout 发布：先运行 `moon publish --dry-run` 验证打包与解压检查，再执行 `moon publish`。mooncakes 版本一经发布不可覆盖，因此必须先递增版本号。
 4. 在发布提交上创建附注 tag（`git tag -a vX.Y.Z -m "shellwords X.Y.Z"`），推送 `main` 与 tag：`git push origin main vX.Y.Z`；tag 会再次触发 CI。
 
 ## 许可证

@@ -136,22 +136,27 @@ def shell_version(shell: str) -> str:
         return "unknown"
     if completed.returncode != 0:
         # ksh/mksh do not implement `--version`; ask the shell for its own
-        # version variable instead of reporting a generic failure.
-        try:
-            fallback = subprocess.run(
-                [
-                    shell,
-                    "-c",
-                    'printf "%s" "${KSH_VERSION:-${.sh.version:-unknown}}"',
-                ],
-                capture_output=True,
-                timeout=20,
-            )
-        except (OSError, subprocess.TimeoutExpired):
-            return f"{base} (version unknown)"
-        fallback_text = fallback.stdout.decode("utf-8", "replace").strip()
-        if fallback.returncode == 0 and fallback_text and fallback_text != "unknown":
-            return f"{base}: {fallback_text.splitlines()[0]}"
+        # version variable. Query each variable in a separate invocation:
+        # mksh rejects `${.sh.version}` at parse time even when KSH_VERSION is
+        # set, while ksh93 exposes `.sh.version` instead of KSH_VERSION.
+        for expression in ("${KSH_VERSION:-}", "${.sh.version:-}"):
+            try:
+                # `echo` is a builtin in ksh/mksh; `printf` can be external
+                # when the caller's PATH has not been extended yet.
+                fallback = subprocess.run(
+                    [shell, "-c", 'echo "' + expression + '"'],
+                    capture_output=True,
+                    timeout=20,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+            fallback_text = fallback.stdout.decode("utf-8", "replace").strip()
+            if (
+                fallback.returncode == 0
+                and fallback_text
+                and fallback_text != "unknown"
+            ):
+                return f"{base}: {fallback_text.splitlines()[0]}"
         return f"{base} (version unknown)"
     text = (completed.stdout or completed.stderr).decode("utf-8", "replace")
     return text.strip().splitlines()[0] if text.strip() else "unknown"

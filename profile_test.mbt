@@ -128,6 +128,73 @@ test "profile: profile-first quote and render delegate to the family" {
 }
 
 ///|
+test "profile: try_render_profile selects strict modes" {
+  let native = @shellwords.Command::new("python")
+    .arg("dump.py")
+    .arg("")
+    .arg("a\"b")
+  assert_eq(
+    native.try_render_profile(
+      @shellwords.ShellProfile::PowerShell5,
+      @shellwords.RenderMode::Native,
+    ),
+    Ok(native.render_powershell_native()),
+  )
+  let percent = @shellwords.Command::new("python").arg("a%b")
+  assert_eq(
+    percent.try_render_profile(
+      @shellwords.ShellProfile::Cmd,
+      @shellwords.RenderMode::Batch,
+    ),
+    Ok("python a%%b"),
+  )
+  assert_eq(
+    percent.try_render_profile(
+      @shellwords.ShellProfile::Bash,
+      @shellwords.RenderMode::Batch,
+    ),
+    Err(
+      @shellwords.RenderError::UnsupportedMode(
+        @shellwords.RenderMode::Batch,
+        @shellwords.Shell::Posix,
+      ),
+    ),
+  )
+  assert_eq(
+    percent.try_render_profile(
+      @shellwords.ShellProfile::Cmd,
+      @shellwords.RenderMode::Native,
+    ),
+    Err(
+      @shellwords.RenderError::UnsupportedMode(
+        @shellwords.RenderMode::Native,
+        @shellwords.Shell::Cmd,
+      ),
+    ),
+  )
+  assert_eq(
+    percent.try_render_profile(
+      @shellwords.ShellProfile::GitBash,
+      @shellwords.RenderMode::Native,
+    ),
+    Err(
+      @shellwords.RenderError::UnsupportedMode(
+        @shellwords.RenderMode::Native,
+        @shellwords.Shell::Posix,
+      ),
+    ),
+  )
+  assert_eq(
+    percent.try_render_profile(
+      @shellwords.ShellProfile::PowerShell5,
+      @shellwords.RenderMode::Language,
+      redirect="a[b].txt",
+    ),
+    Ok("& 'python' 'a%b' | Out-File -LiteralPath 'a[b].txt'"),
+  )
+}
+
+///|
 test "profile: shell parser accepts paths and concrete aliases" {
   assert_eq(
     @shellwords.Shell::parse("/usr/bin/zsh"),
@@ -190,6 +257,25 @@ test "profile: shell parser accepts paths and concrete aliases" {
   assert_eq(@shellwords.Shell::parse("posix.exe"), None)
   assert_eq(@shellwords.Shell::parse("windows"), Some(@shellwords.Shell::Cmd))
   assert_eq(@shellwords.Shell::parse("ps"), Some(@shellwords.Shell::PowerShell))
+  // Bare `powershell` is the family alias; only executable/path forms and
+  // explicit powershell5 aliases name the Windows PowerShell 5.1 profile.
+  assert_eq(@shellwords.ShellProfile::parse("powershell"), None)
+  assert_eq(
+    @shellwords.Shell::parse("powershell"),
+    Some(@shellwords.Shell::PowerShell),
+  )
+  assert_eq(
+    @shellwords.ShellProfile::parse("powershell.exe"),
+    Some(@shellwords.ShellProfile::PowerShell5),
+  )
+  assert_eq(
+    @shellwords.ShellProfile::parse("powershell5"),
+    Some(@shellwords.ShellProfile::PowerShell5),
+  )
+  assert_eq(
+    @shellwords.ShellProfile::parse("/usr/bin/powershell"),
+    Some(@shellwords.ShellProfile::PowerShell5),
+  )
   // Path-style profile parsing accepts every unambiguous POSIX executable
   // name, including sh/dash/ksh/ksh93.
   assert_eq(
@@ -446,6 +532,84 @@ test "cmd program position: leading @ with embedded quote is caret-escaped" {
   assert_eq(
     @shellwords.Command::new("@x\"&%PATH%").render_cmd_batch(),
     "^\"@x\\^\"^&%%PATH%%^\"",
+  )
+}
+
+///|
+test "cmd program position: labels and rem-prefixed names are quoted" {
+  for
+    program in [
+      ":foo", "::label", "rem.x", "rem+x", "rem[x", "rem]x", "remx", "REM",
+    ] {
+    let expected = "\"" + program + "\" ARG"
+    let cmd = @shellwords.Command::new(program).arg("ARG")
+    assert_eq(cmd.render(@shellwords.Shell::Cmd), expected)
+    assert_eq(cmd.render_cmd_batch(), expected)
+    assert_eq(@shellwords.Shell::Cmd.join([program, "ARG"]), expected)
+  }
+  // Plain `rem` still uses the simple quoted form, and ordinary names stay bare.
+  assert_eq(
+    @shellwords.Command::new("rem").arg("ARG").render(@shellwords.Shell::Cmd),
+    "\"rem\" ARG",
+  )
+  assert_eq(
+    @shellwords.Command::new("python").arg("ARG").render(@shellwords.Shell::Cmd),
+    "python ARG",
+  )
+}
+
+///|
+test "cmd program position: relative forward-slash paths are quoted" {
+  for
+    program in [
+      "sub/tool.exe", "./tool.exe", "../tool.exe", "C:/tools/tool.exe", "//server/share/tool.exe",
+    ] {
+    let expected = "\"" + program + "\" ARG"
+    let cmd = @shellwords.Command::new(program).arg("ARG")
+    assert_eq(cmd.render(@shellwords.Shell::Cmd), expected)
+    assert_eq(cmd.render_cmd_batch(), expected)
+    assert_eq(@shellwords.Shell::Cmd.join([program, "ARG"]), expected)
+    assert_eq(
+      cmd.try_render_mode(
+        @shellwords.Shell::Cmd,
+        @shellwords.RenderMode::Language,
+      ),
+      Ok(expected),
+    )
+  }
+  // Backslash paths do not trigger cmd's `/switch` split and stay compact.
+  assert_eq(
+    @shellwords.Command::new("sub\\tool.exe")
+    .arg("ARG")
+    .render(@shellwords.Shell::Cmd),
+    "sub\\tool.exe ARG",
+  )
+}
+
+///|
+test "powershell program position: literal tilde paths get ./ prefix" {
+  for program in ["~/tool.exe", "~user/tool.exe", "~"] {
+    let expected = "& './" + program + "' ARG"
+    let cmd = @shellwords.Command::new(program).arg("ARG")
+    assert_eq(cmd.render(@shellwords.Shell::PowerShell), expected)
+    assert_eq(@shellwords.Shell::PowerShell.join([program, "ARG"]), expected)
+    assert_eq(@shellwords.ShellProfile::Pwsh7.join([program, "ARG"]), expected)
+    let native = cmd.render_powershell_native()
+    assert_true(native.contains("& './" + program + "'"))
+    assert_eq(
+      cmd.try_render_profile(
+        @shellwords.ShellProfile::Pwsh7,
+        @shellwords.RenderMode::Native,
+      ),
+      Ok(native),
+    )
+  }
+  // Other relative and provider-qualified program names are untouched.
+  assert_eq(
+    @shellwords.Command::new("./tool.exe")
+    .arg("ARG")
+    .render(@shellwords.Shell::PowerShell),
+    "& './tool.exe' ARG",
   )
 }
 
