@@ -183,16 +183,45 @@ fn is_posix_reserved_word(program : String) -> Bool {
 }
 
 ///|
+/// POSIX builtins that either evaluate their arguments as shell code or
+/// dispatch another command in the current shell. Quoting alone cannot stop
+/// these builtins (`'eval' 'echo PWNED'` still executes `echo PWNED`, and `.`
+/// still sources its argument), so program position routes them through the
+/// external `env` launcher (`command env 'eval' ...`). That forces an external
+/// executable lookup and fails closed when no such executable exists.
+///
+/// Ordinary state-changing builtins (`echo`, `printf`, `cd`, `export`, ...)
+/// remain in the documented builtin-precedence boundary: wrapping every POSIX
+/// builtin in `env` would change common command-line semantics and require an
+/// external implementation that many builtins do not have.
+fn is_posix_external_forced(program : String) -> Bool {
+  match program {
+    "."
+    | "builtin"
+    | "command"
+    | "eval"
+    | "exec"
+    | "source"
+    | "time"
+    | "trap" => true
+    _ => false
+  }
+}
+
+///|
+/// Whether `program` starts with `%`, which zsh treats as a job specification
+/// and bash >= 5.2 routes to its job-control builtin even when quoted.
+fn is_posix_job_spec_program(program : String) -> Bool {
+  let chars = program.to_array()
+  chars.length() > 0 && chars[0] == '%'
+}
+
+///|
 /// Whether `program` needs the command-position quoting treatment in a POSIX
 /// shell: reserved words and assignment-shaped words (`NAME=value`) are not
 /// ordinary command names when unquoted.
 fn is_posix_command_word(program : String) -> Bool {
   if is_posix_reserved_word(program) {
-    return true
-  }
-  let chars = program.to_array()
-  if chars.length() > 0 && chars[0] == '%' {
-    // zsh resolves a leading `%x` as a job specification at command position.
     return true
   }
   for c in program {
@@ -240,6 +269,7 @@ fn is_fish_external_forced(program : String) -> Bool {
     | "end"
     | "eval"
     | "exec"
+    | "exit"
     | "for"
     | "function"
     | "if"
@@ -298,6 +328,220 @@ fn is_cmd_program_word(program : String) -> Bool {
 }
 
 ///|
+/// Whether a program is re-parsed by `cmd.exe` after PowerShell hands it the
+/// command line: batch files (`.cmd`/`.bat`) and `cmd.exe` itself. PowerShell's
+/// own argument marshaling only protects MSVCRT/PowerShell syntax; cmd.exe
+/// then interprets `&`, `|`, `<`, `>`, `^` and `%` again. Such targets need a
+/// cmd-safe argument layer and must not use PowerShell's `Standard` argument
+/// passer (which strips/escapes the cmd-layer quotes).
+fn is_cmd_reparsed_program(program : String) -> Bool {
+  let base = shell_basename(program).to_lower()
+  base == "cmd" ||
+  base == "cmd.exe" ||
+  base == "cmd.com" ||
+  base.has_suffix(".cmd") ||
+  base.has_suffix(".bat")
+}
+
+///|
+/// Quote one argument for a cmd-reparsed target invoked from PowerShell: first
+/// apply the direct-cmd lexical/caret layer, then wrap that token as a
+/// PowerShell single-quoted literal so PowerShell hands cmd.exe exactly the
+/// cmd-safe token. This prevents `&`/`|`/`>`/`%` in an argument from being
+/// interpreted as cmd syntax by a `.cmd`/`.bat` or `cmd.exe` target.
+fn quote_powershell_cmd_arg(value : String) -> String {
+  quote_powershell_always(quote_cmd(value))
+}
+
+///|
+/// Build the inner PowerShell invocation for a cmd-reparsed program using
+/// cmd-safe arguments (without the runtime preference wrapper).
+fn powershell_cmd_invocation(program : String, args : Array[String]) -> String {
+  let parts : Array[String] = [
+    quote_powershell_always(powershell_literal_path(program)),
+  ]
+  for arg in args {
+    parts.push(quote_powershell_cmd_arg(arg))
+  }
+  "& " + parts.join(" ")
+}
+
+///|
+/// Build the inner PowerShell invocation for a non-cmd program using normal
+/// PowerShell literals (without the cmd-safe layer).
+fn powershell_normal_invocation(
+  program : String,
+  args : Array[String],
+) -> String {
+  let parts : Array[String] = [
+    quote_powershell_always(powershell_literal_path(program)),
+  ]
+  for arg in args {
+    parts.push(quote_powershell(arg))
+  }
+  "& " + parts.join(" ")
+}
+
+///|
+/// Forward PowerShell pipeline input (`$input`) to an inner invocation while
+/// leaving OS-level stdin untouched when no pipeline input is expected.
+fn powershell_forwarding(invocation : String) -> String {
+  "if ($MyInvocation.ExpectingInput) { $input | " +
+  invocation +
+  " } else { " +
+  invocation +
+  " }"
+}
+
+///|
+/// Whether an argument needs a runtime cmd-reparse guard before PowerShell
+/// invokes a program that may resolve through PATHEXT to `.cmd`/`.bat`.
+///
+/// Arguments containing only ordinary characters and spaces are safe for both
+/// direct `.exe` targets and cmd-reparsed targets (PowerShell quotes spaces
+/// itself), so their compact normal rendering is preserved. The characters
+/// below are the ones PowerShell's legacy cmd argument passer does not quote
+/// or preserve, plus empty values and trailing backslashes next to whitespace.
+/// A runtime `GetCommand` check then selects cmd-safe quoting only when the
+/// resolved command actually has a `.cmd`/`.bat` extension.
+fn powershell_value_needs_cmd_guard(value : String) -> Bool {
+  if value == "" || contains_powershell_native_line_break(value) {
+    return true
+  }
+  let chars = value.to_array()
+  let mut has_whitespace = false
+  for c in chars {
+    if c == ' ' || c == '\t' {
+      has_whitespace = true
+    }
+    if c == '^' ||
+      c == '&' ||
+      c == '|' ||
+      c == '<' ||
+      c == '>' ||
+      c == '%' ||
+      c == '"' ||
+      c == '\t' {
+      return true
+    }
+  }
+  chars.length() > 0 && chars[chars.length() - 1] == '\\' && has_whitespace
+}
+
+///|
+fn powershell_args_need_cmd_guard(args : Array[String]) -> Bool {
+  for arg in args {
+    if powershell_value_needs_cmd_guard(arg) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// PowerShell expression that resolves the command name the way the call
+/// operator would (including aliases and PATHEXT, e.g. `marker` -> `marker.cmd`
+/// or `marker.exe.cmd`) and tests whether the resolved application is a batch
+/// file. The result is stored in `$__sw_c` for the following `if`.
+fn powershell_cmd_detection_condition(program : String) -> String {
+  let literal = quote_powershell_always(powershell_literal_path(program))
+  "$__sw_c = $ExecutionContext.InvokeCommand.GetCommand(" +
+  literal +
+  ", [System.Management.Automation.CommandTypes]::All); if ($__sw_c -and $__sw_c.CommandType -eq 'Alias' -and $__sw_c.ResolvedCommand) { $__sw_c = $__sw_c.ResolvedCommand }; if ($__sw_c -and $__sw_c.CommandType -eq 'Application' -and ($__sw_c.Path -match '\\.(cmd|bat)$'))"
+}
+
+///|
+/// Harmless literal used when a cmd-target program path itself contains `%`
+/// (cmd.exe would expand it inside quotes; argument `%` is handled by the
+/// cmd-safe caret layer).
+let powershell_cmd_program_percent_notice : String = "'shellwords: % is not representable in a PowerShell cmd-target program path'"
+
+///|
+/// Build the cmd-safe branch of a runtime guard: select the Windows argument
+/// passer on PowerShell 7.3+, then run the cmd-quoted invocation and forward
+/// pipeline input. A program path containing `%` fails closed with a harmless
+/// literal instead of expanding in cmd.exe.
+fn powershell_cmd_branch(program : String, invocation : String) -> String {
+  if has_percent_sign(program) {
+    return powershell_cmd_program_percent_notice
+  }
+  "if ((($PSVersionTable.PSVersion.Major -gt 7) -or ($PSVersionTable.PSVersion.Major -eq 7 -and $PSVersionTable.PSVersion.Minor -ge 3))) { $PSNativeCommandArgumentPassing = 'Windows'; }; " +
+  powershell_forwarding(invocation)
+}
+
+///|
+/// Wrap normal and cmd-safe branches in a runtime PATHEXT/command-resolution
+/// guard. Used only when an argument contains cmd-sensitive characters, so
+/// ordinary compact PowerShell output is unchanged.
+fn powershell_cmd_guard_wrapper(
+  program : String,
+  normal_branch : String,
+  cmd_branch : String,
+) -> String {
+  "& { " +
+  powershell_cmd_detection_condition(program) +
+  " { " +
+  cmd_branch +
+  " } else { " +
+  normal_branch +
+  " } }"
+}
+
+///|
+/// Whether the runtime needs the PowerShell 7.3+ branch that selects the
+/// Windows-compatible argument passer for cmd-reparsed targets.
+fn powershell_preference_wrapper(body : String) -> String {
+  "& { if ((($PSVersionTable.PSVersion.Major -gt 7) -or ($PSVersionTable.PSVersion.Major -eq 7 -and $PSVersionTable.PSVersion.Minor -ge 3))) { $PSNativeCommandArgumentPassing = 'Windows'; }; " +
+  body +
+  " }"
+}
+
+///|
+/// Harmless literal emitted by unchecked PowerShell cmd-target renderers when
+/// a value contains a line break (checked APIs report PowerShellNativeUnsupported
+/// or CmdLineBreak before rendering). It cannot invoke a command or expand.
+let powershell_cmd_line_break_notice : String = "'shellwords: CR/LF is not representable in a cmd.exe command line'"
+
+///|
+/// Whether a PowerShell cmd-target program/argument vector contains a line
+/// break that cmd.exe would treat as a command separator. Uses the full
+/// PowerShell native line-terminator set (CR/LF, VT, FF, NEL, LS, PS) so
+/// language and native modes fail closed consistently.
+fn powershell_cmd_target_has_line_break(
+  program : String,
+  args : Array[String],
+) -> Bool {
+  if contains_powershell_native_line_break(program) {
+    return true
+  }
+  for arg in args {
+    if contains_powershell_native_line_break(arg) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+/// Render one `cmd.exe` program word. `batch` selects batch-file percent
+/// doubling instead of the direct-cmd caret layer for `%`; all other rules
+/// (syntax words, `rem` prefixes, labels, `@`, forward-slash paths and
+/// embedded-quote caret escaping) are shared.
+fn render_cmd_program(program : String, batch : Bool) -> String {
+  if is_cmd_program_word(program) {
+    if batch {
+      quote_cmd_batch_always(program)
+    } else {
+      quote_cmd_always(program)
+    }
+  } else if batch {
+    quote_cmd_batch(program)
+  } else {
+    quote_cmd(program)
+  }
+}
+
+///|
 /// Quote the program word for its command position. Argument quoting alone is
 /// not enough: POSIX reserved/assignment words, cmd syntax words, and
 /// PowerShell keywords/numeric expressions have special meaning in the first
@@ -305,25 +549,25 @@ fn is_cmd_program_word(program : String) -> Bool {
 ///
 /// For POSIX, zsh precommand modifiers that are not portable shell builtins
 /// (`noglob`, `-`) are additionally prefixed with `command` because quoting
-/// alone does not stop zsh from treating them as modifiers.
+/// alone does not stop zsh from treating them as modifiers. Code-executing
+/// builtins and leading-`%` job-spec names are routed through `command env` so
+/// they resolve as external executables (fixing bash >= 5.2 `%` and Debian
+/// mksh `time` as well as preventing `eval`/`.`/`source` from running argv as
+/// shell code).
 fn render_program(shell : Shell, program : String) -> String {
   match shell {
     Posix =>
       if is_posix_precommand_word(program) {
         "command " + quote_posix_always(program)
+      } else if is_posix_external_forced(program) ||
+        is_posix_job_spec_program(program) {
+        "command env " + quote_posix_always(program)
       } else if is_posix_command_word(program) {
         quote_posix_always(program)
       } else {
         quote_posix(program)
       }
-    Cmd =>
-      if is_cmd_program_word(program) {
-        // Must use the cmd-aware caret layer: MSVCRT-only quotes let an
-        // embedded `"` end cmd's quoted region and expose `&` as a separator.
-        quote_cmd_always(program)
-      } else {
-        quote_cmd(program)
-      }
+    Cmd => render_cmd_program(program, false)
     PowerShell => quote_powershell_always(powershell_literal_path(program))
     Fish =>
       if is_fish_external_forced(program) {
@@ -352,6 +596,32 @@ fn render_command_parts(
         return cmd_line_break_rem
       }
     }
+  }
+  if shell == PowerShell &&
+    is_cmd_reparsed_program(program) &&
+    has_percent_sign(program) {
+    return powershell_cmd_program_percent_notice
+  }
+  if shell == PowerShell &&
+    is_cmd_reparsed_program(program) &&
+    args.length() > 0 {
+    if powershell_cmd_target_has_line_break(program, args) {
+      return powershell_cmd_line_break_notice
+    }
+    let invocation = powershell_cmd_invocation(program, args)
+    return powershell_preference_wrapper(powershell_forwarding(invocation))
+  }
+  if shell == PowerShell &&
+    args.length() > 0 &&
+    (has_percent_sign(program) || powershell_args_need_cmd_guard(args)) {
+    let normal = powershell_forwarding(
+      powershell_normal_invocation(program, args),
+    )
+    let cmd = powershell_cmd_branch(
+      program,
+      powershell_cmd_invocation(program, args),
+    )
+    return powershell_cmd_guard_wrapper(program, normal, cmd)
   }
   let parts : Array[String] = [render_program(shell, program)]
   for arg in args {
@@ -460,6 +730,30 @@ pub fn Command::render_create_process(self : Command) -> String {
 }
 
 ///|
+/// Checked variant of [`Command::render_create_process`] that rejects NUL in
+/// the program or any argument before producing a raw Windows command line.
+pub fn Command::try_render_create_process(
+  self : Command,
+) -> Result[String, RenderError] {
+  match check_program_and_args(self.program, self.args) {
+    Err(error) => Err(error)
+    Ok(_) => Ok(self.render_create_process())
+  }
+}
+
+///|
+/// Checked variant of [`Command::render_create_process_args`] that rejects NUL
+/// in any argument before producing a raw Windows argument string.
+pub fn Command::try_render_create_process_args(
+  self : Command,
+) -> Result[String, RenderError] {
+  match check_program_and_args("", self.args) {
+    Err(error) => Err(error)
+    Ok(_) => Ok(self.render_create_process_args())
+  }
+}
+
+///|
 /// Render a command line for a Windows `.bat`/`.cmd` batch file, optionally
 /// redirecting output to `redirect`.
 ///
@@ -502,9 +796,7 @@ pub fn Command::render_cmd_batch(self : Command, redirect? : String) -> String {
       }
     None => ()
   }
-  let parts : Array[String] = [
-    double_percent_signs(render_program(Cmd, self.program)),
-  ]
+  let parts : Array[String] = [render_cmd_program(self.program, true)]
   for arg in self.args {
     parts.push(quote_cmd_batch(arg))
   }
@@ -636,6 +928,21 @@ pub fn Command::try_render_profile(
   mode : RenderMode,
   redirect? : String,
 ) -> Result[String, RenderError] {
+  // The profile is the source of truth for capability validation; the family
+  // still supplies the quoting dialect. This keeps a future profile-specific
+  // mode (for example a version-pinned PowerShell renderer) from being
+  // silently downgraded to family-only checks.
+  match mode {
+    Native =>
+      if !profile.supports_native() {
+        return Err(UnsupportedMode(mode, profile.family()))
+      }
+    Batch =>
+      if !profile.supports_batch() {
+        return Err(UnsupportedMode(mode, profile.family()))
+      }
+    Language => ()
+  }
   self.try_render_mode(profile.family(), mode, redirect?)
 }
 

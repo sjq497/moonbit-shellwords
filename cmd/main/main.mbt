@@ -32,9 +32,12 @@ fn usage_result() -> CliResult {
 
 ///|
 fn failure_result(message : String, exit_code : Int32) -> CliResult {
+  // Keep diagnostics single-line and script-friendly; README examples show
+  // only the `shellwords: ...` line. Full help remains available through
+  // `shellwords --help` / `<subcommand> --help`.
   {
     stdout: "",
-    stderr: "shellwords: " + message + "\n\n" + usage,
+    stderr: "shellwords: " + message,
     exit_code,
     has_stdout: false,
   }
@@ -148,11 +151,14 @@ fn quote_unsupported_reason(value : String, shell : @lib.Shell?) -> String? {
 /// validates values before printing: NUL is rejected for every target and
 /// cmd's CR/LF and U+001A are rejected for cmd and `--all` (the quoted text
 /// would end the line or start a second command if pasted into a `.cmd` file).
+/// `--batch` is accepted for cmd targets and emits `.bat`/`.cmd`-safe quoting
+/// with `%` doubled instead of direct-cmd `^%` caret escaping.
 fn quote_output(
   values : Array[String],
   target : Target?,
   show_all : Bool,
   json : Bool,
+  batch : Bool,
 ) -> Result[String, String] {
   if show_all {
     for value in values {
@@ -187,15 +193,26 @@ fn quote_output(
       Some(value) => value
       None => return Ok("")
     }
+    let check_shell = if batch {
+      Some(@lib.Shell::Cmd)
+    } else {
+      Some(chosen.family)
+    }
     for value in values {
-      match quote_unsupported_reason(value, Some(chosen.family)) {
+      match quote_unsupported_reason(value, check_shell) {
         Some(message) => return Err(message)
         None => ()
       }
     }
     let quoted : Array[String] = []
     for value in values {
-      quoted.push(chosen.family.quote(value))
+      quoted.push(
+        if batch {
+          @lib.quote_cmd_batch(value)
+        } else {
+          chosen.family.quote(value)
+        },
+      )
     }
     if json {
       Ok(json_array(quoted))
@@ -222,12 +239,15 @@ fn batch_control_reason(value : String) -> String? {
 /// checked `Shell::try_join` path, so NUL and cmd CR/LF are rejected before an
 /// unsafe command line can be printed. Because the CLI output may be saved as
 /// a `.bat`/`.cmd` fragment, cmd targets (and the cmd column of `--all`) also
-/// reject U+001A, matching `quote` and `render --shell cmd`.
+/// reject U+001A, matching `quote` and `render --shell cmd`. `--batch` for a
+/// cmd target uses the batch renderer (percent doubling and batch program
+/// position rules) instead of direct-cmd quoting.
 fn join_output(
   values : Array[String],
   target : Target?,
   show_all : Bool,
   json : Bool,
+  batch : Bool,
 ) -> Result[String, String] {
   if show_all {
     for value in values {
@@ -270,9 +290,17 @@ fn join_output(
         }
       }
     }
-    match chosen.family.try_join(values) {
-      Ok(line) => if json { Ok(json_string(line)) } else { Ok(line) }
-      Err(error) => Err("\{error.describe()} (target: \{chosen.name()})")
+    if batch {
+      let command = @lib.Command::new(values[0]).args(values[1:].to_owned())
+      match command.try_render_mode(@lib.Shell::Cmd, @lib.RenderMode::Batch) {
+        Ok(line) => if json { Ok(json_string(line)) } else { Ok(line) }
+        Err(error) => Err("\{error.describe()} (target: \{chosen.name()})")
+      }
+    } else {
+      match chosen.family.try_join(values) {
+        Ok(line) => if json { Ok(json_string(line)) } else { Ok(line) }
+        Err(error) => Err("\{error.describe()} (target: \{chosen.name()})")
+      }
     }
   }
 }
@@ -348,6 +376,54 @@ fn init_output(target : Target) -> String {
 }
 
 ///|
+/// Validate positional arity before resolving the target shell. Otherwise a
+/// missing `SHELLWORDS_SHELL` hides the real error (`quote needs at least one
+/// value`, `init takes no positional arguments`, ...). Option syntax and target
+/// selectors are still validated first by `parse_flags`.
+fn validate_positionals(
+  command : String,
+  positional : Array[String],
+) -> Result[Unit, String] {
+  match command {
+    "split" =>
+      if positional.length() == 0 {
+        Err("split needs a command line")
+      } else if positional.length() > 1 {
+        Err(
+          "split takes a single command line; quote it so it stays one argument",
+        )
+      } else {
+        Ok(())
+      }
+    "quote" =>
+      if positional.length() == 0 {
+        Err("quote needs at least one value")
+      } else {
+        Ok(())
+      }
+    "join" =>
+      if positional.length() == 0 {
+        Err("join needs at least one argument")
+      } else {
+        Ok(())
+      }
+    "render" =>
+      if positional.length() == 0 {
+        Err("render needs a program")
+      } else {
+        Ok(())
+      }
+    "init" =>
+      if positional.length() > 0 {
+        Err("init takes no positional arguments; pass --shell <target>")
+      } else {
+        Ok(())
+      }
+    _ => Err("unknown subcommand: " + json_escape(command))
+  }
+}
+
+///|
 fn dispatch_result(
   command : String,
   flags : Flags,
@@ -356,40 +432,20 @@ fn dispatch_result(
   env : EnvSnapshot,
 ) -> CliResult {
   match command {
-    "split" => {
-      if positional.length() == 0 {
-        return failure_result("split needs a command line", 1)
-      }
-      if positional.length() > 1 {
-        return failure_result(
-          "split takes a single command line; quote it so it stays one argument",
-          1,
-        )
-      }
-      split_result(positional[0], flags.comments, flags.json)
-    }
-    "quote" => {
-      if positional.length() == 0 {
-        return failure_result("quote needs at least one value", 1)
-      }
-      match quote_output(positional, target, flags.all, flags.json) {
+    "split" => split_result(positional[0], flags.comments, flags.json)
+    "quote" =>
+      match
+        quote_output(positional, target, flags.all, flags.json, flags.batch) {
         Ok(output) => success_result(output)
         Err(message) => failure_result(message, 1)
       }
-    }
-    "join" => {
-      if positional.length() == 0 {
-        return failure_result("join needs at least one argument", 1)
-      }
-      match join_output(positional, target, flags.all, flags.json) {
+    "join" =>
+      match
+        join_output(positional, target, flags.all, flags.json, flags.batch) {
         Ok(output) => success_result(output)
         Err(message) => failure_result(message, 1)
       }
-    }
     "render" => {
-      if positional.length() == 0 {
-        return failure_result("render needs a program", 1)
-      }
       let resolved = match target {
         Some(value) => value
         None => {
@@ -412,18 +468,13 @@ fn dispatch_result(
       }
     }
     "init" => {
-      if positional.length() > 0 {
-        return failure_result(
-          "init takes no positional arguments; pass --shell <target>", 1,
-        )
-      }
       let resolved = match target {
         Some(value) => value
         None => return failure_result("init needs a resolved shell target", 1)
       }
       success_result(init_output(resolved))
     }
-    _ => failure_result("unknown subcommand: " + command, 1)
+    _ => failure_result("unknown subcommand: " + json_escape(command), 1)
   }
 }
 
@@ -440,7 +491,7 @@ fn run_text(args : Array[String], env : EnvSnapshot) -> CliResult {
     return usage_result()
   }
   if !is_known_subcommand(command) {
-    return failure_result("unknown subcommand: " + command, 1)
+    return failure_result("unknown subcommand: " + json_escape(command), 1)
   }
   let rest = args[1:].to_owned()
   let parsed = match parse_flags(rest) {
@@ -451,6 +502,10 @@ fn run_text(args : Array[String], env : EnvSnapshot) -> CliResult {
     return usage_result()
   }
   match validate_flags(command, parsed.flags) {
+    Err(message) => return failure_result(message, 1)
+    Ok(_) => ()
+  }
+  match validate_positionals(command, parsed.positional) {
     Err(message) => return failure_result(message, 1)
     Ok(_) => ()
   }

@@ -48,11 +48,17 @@ pub fn SplitError::describe(self : SplitError) -> String {
 }
 
 ///|
-/// Split one simple POSIX shell command line into words.
+/// Split one simple POSIX shell command line into lexical words.
 ///
 /// Handles single quotes, double quotes, backslash escapes, `\`-newline line
 /// continuations and runs of blanks. `#` is *not* treated as a comment unless
-/// `comments` is enabled.
+/// `comments` is enabled (and interactive zsh without `INTERACTIVE_COMMENTS`
+/// also treats `#` as data).
+///
+/// The result is the **pre-expansion lexical word list**, not the final argv:
+/// variable/command substitution, tilde expansion, zsh `=cmd` expansion and
+/// globbing are not performed. Callers that need the final argv must run the
+/// command through a real shell.
 ///
 /// Only one simple command is supported: an unquoted shell control operator
 /// (`;`, `&`, `|`, `<`, `>`, `(`, `)`) is rejected with `UnsupportedOperator`
@@ -62,10 +68,16 @@ pub fn SplitError::describe(self : SplitError) -> String {
 /// as commands. NUL (U+0000) is rejected with `NulByte` because OS argv
 /// strings cannot contain it.
 ///
+/// A lone unescaped backslash at EOF (outside quotes) returns `TrailingEscape`.
+/// Real shells do not agree on this input (bash/dash keep a literal backslash,
+/// while zsh/ksh/mksh drop it as a continuation), so the library fails closed
+/// rather than silently choosing one dialect.
+///
 /// CRLF counts as one line break so Windows command lines work; a lone CR is an
 /// ordinary character, exactly as in POSIX. `\` followed by LF or CRLF is a
 /// line continuation either way. This CRLF handling is a Windows-compatibility
-/// extension: a strict POSIX shell treats CR as an ordinary character.
+/// extension: a strict POSIX shell treats CR as an ordinary character, and
+/// some Windows shells strip CR from CRLF script text themselves.
 ///
 /// ```mbt check
 /// test "split" {

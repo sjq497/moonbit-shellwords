@@ -32,16 +32,22 @@ fn Target::name(self : Target) -> String {
 ///|
 /// Whether the target supports PowerShell native-executable rendering.
 ///
-/// Profile capabilities are defined by their quoting family, so the resolved
-/// target delegates to the family after profile-aware parsing has selected it.
+/// A concrete profile is authoritative; family-only selectors fall back to the
+/// family capability table.
 fn Target::supports_native(self : Target) -> Bool {
-  self.family.supports_native()
+  match self.profile {
+    Some(profile) => profile.supports_native()
+    None => self.family.supports_native()
+  }
 }
 
 ///|
 /// Whether the target supports `.bat`/`.cmd` batch-file rendering.
 fn Target::supports_batch(self : Target) -> Bool {
-  self.family.supports_batch()
+  match self.profile {
+    Some(profile) => profile.supports_batch()
+    None => self.family.supports_batch()
+  }
 }
 
 ///|
@@ -60,31 +66,38 @@ fn Target::from_family(family : @lib.Shell) -> Target {
 /// Canonical target names listed by `--help` and unknown-shell diagnostics.
 ///
 /// Generated from the library's profile registry so adding a profile cannot
-/// leave the CLI help text or error message stale.
-fn supported_target_selectors() -> String {
+/// leave the CLI help text or error message stale. `include_auto` is false for
+/// `SHELLWORDS_SHELL` diagnostics because `auto` is a CLI selector only, not a
+/// concrete environment value.
+fn supported_target_selectors(include_auto : Bool) -> String {
   let names : Array[String] = ["posix"]
   for profile in @lib.all_profiles() {
     names.push(profile.name())
   }
   names.push("powershell")
-  names.push("auto")
+  if include_auto {
+    names.push("auto")
+  }
   names.join(", ")
 }
 
 ///|
-fn unknown_shell_error(selector : String) -> String {
-  "unknown shell: \{selector} (expected \{supported_target_selectors()})"
+fn unknown_shell_error(selector : String, include_auto : Bool) -> String {
+  "unknown shell: \{json_escape(selector)} (expected \{supported_target_selectors(include_auto)})"
 }
 
 ///|
 /// Resolve a concrete profile, family alias or executable path (never `auto`).
-fn resolve_non_auto_selector(selector : String) -> Result[Target, String] {
+fn resolve_non_auto_selector(
+  selector : String,
+  include_auto : Bool,
+) -> Result[Target, String] {
   match @lib.ShellProfile::parse(selector) {
     Some(profile) => Ok(Target::from_profile(profile))
     None =>
       match @lib.Shell::parse(selector) {
         Some(family) => Ok(Target::from_family(family))
-        None => Err(unknown_shell_error(selector))
+        None => Err(unknown_shell_error(selector, include_auto))
       }
   }
 }
@@ -105,7 +118,7 @@ fn resolve_auto_target(env : EnvSnapshot) -> Result[Target, String] {
           "SHELLWORDS_SHELL cannot be `auto`; set a concrete target such as zsh, fish, cmd, powershell5 or pwsh7",
         )
       } else {
-        resolve_non_auto_selector(value)
+        resolve_non_auto_selector(value, false)
       }
     None =>
       Err(
@@ -127,7 +140,7 @@ fn resolve_selector_text(
   if trimmed.to_lower() == "auto" {
     return resolve_auto_target(env)
   }
-  resolve_non_auto_selector(trimmed)
+  resolve_non_auto_selector(trimmed, true)
 }
 
 ///|
@@ -166,10 +179,14 @@ fn resolve_command_target(
       if flags.all {
         Ok(None)
       } else {
-        match resolve_target(flags.shell, env) {
-          Ok(target) => Ok(Some(target))
-          Err(message) => Err(message)
+        let target = match resolve_target(flags.shell, env) {
+          Ok(target) => target
+          Err(message) => return Err(message)
         }
+        if flags.batch && !target.supports_batch() {
+          return Err("--batch requires --shell cmd")
+        }
+        Ok(Some(target))
       }
     "render" | "init" => {
       let target = match resolve_target(flags.shell, env) {

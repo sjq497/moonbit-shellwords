@@ -4,7 +4,8 @@
 /// A shell family whose quoting rules differ.
 #derive(Eq, Debug)
 pub(all) enum Shell {
-  /// POSIX shells: `sh`, `bash`, `dash`, `zsh`, `ksh`.
+  /// POSIX shells: `sh`, `dash`, `bash`, `zsh`, `ksh`, `mksh`, Git Bash and
+  /// MSYS2 POSIX environments.
   Posix
   /// The Windows command interpreter `cmd.exe`.
   Cmd
@@ -107,39 +108,124 @@ fn strip_exe_suffix(name : String) -> String {
 ///|
 /// Normalize a shell selector: trim, take the basename, drop `.exe`, lowercase.
 /// Accepting paths makes `--shell /bin/zsh` and `--shell C:\...\pwsh.exe` work.
+/// Do not trim again after dropping `.exe`: `bash .exe` is a different file
+/// name from `bash.exe` and must not normalize to the `bash` profile.
 fn normalize_shell_token(text : String) -> String {
   let trimmed = text.trim().to_owned()
-  strip_exe_suffix(shell_basename(trimmed)).trim().to_owned().to_lower()
+  strip_exe_suffix(shell_basename(trimmed)).to_lower()
+}
+
+///|
+/// Internal metadata for one concrete profile. Keeping name, family and
+/// capabilities in a single table prevents the profile registry, parser and
+/// render-mode checks from drifting apart as new shells are added.
+priv struct ProfileSpec {
+  canonical_name : String
+  family : Shell
+  supports_native : Bool
+  supports_batch : Bool
+}
+
+///|
+fn profile_spec(self : ShellProfile) -> ProfileSpec {
+  match self {
+    Sh =>
+      {
+        canonical_name: "sh",
+        family: Posix,
+        supports_native: false,
+        supports_batch: false,
+      }
+    Bash =>
+      {
+        canonical_name: "bash",
+        family: Posix,
+        supports_native: false,
+        supports_batch: false,
+      }
+    Dash =>
+      {
+        canonical_name: "dash",
+        family: Posix,
+        supports_native: false,
+        supports_batch: false,
+      }
+    Zsh =>
+      {
+        canonical_name: "zsh",
+        family: Posix,
+        supports_native: false,
+        supports_batch: false,
+      }
+    Ksh =>
+      {
+        canonical_name: "ksh",
+        family: Posix,
+        supports_native: false,
+        supports_batch: false,
+      }
+    Mksh =>
+      {
+        canonical_name: "mksh",
+        family: Posix,
+        supports_native: false,
+        supports_batch: false,
+      }
+    Fish =>
+      {
+        canonical_name: "fish",
+        family: Fish,
+        supports_native: false,
+        supports_batch: false,
+      }
+    GitBash =>
+      {
+        canonical_name: "git-bash",
+        family: Posix,
+        supports_native: false,
+        supports_batch: false,
+      }
+    Msys2 =>
+      {
+        canonical_name: "msys2",
+        family: Posix,
+        supports_native: false,
+        supports_batch: false,
+      }
+    Cmd =>
+      {
+        canonical_name: "cmd",
+        family: Cmd,
+        supports_native: false,
+        supports_batch: true,
+      }
+    PowerShell5 =>
+      {
+        canonical_name: "powershell5",
+        family: PowerShell,
+        supports_native: true,
+        supports_batch: false,
+      }
+    Pwsh7 =>
+      {
+        canonical_name: "pwsh7",
+        family: PowerShell,
+        supports_native: true,
+        supports_batch: false,
+      }
+  }
 }
 
 ///|
 /// Canonical lowercase name of a concrete profile.
 pub fn ShellProfile::name(self : ShellProfile) -> String {
-  match self {
-    Sh => "sh"
-    Bash => "bash"
-    Dash => "dash"
-    Zsh => "zsh"
-    Ksh => "ksh"
-    Mksh => "mksh"
-    Fish => "fish"
-    GitBash => "git-bash"
-    Msys2 => "msys2"
-    Cmd => "cmd"
-    PowerShell5 => "powershell5"
-    Pwsh7 => "pwsh7"
-  }
+  profile_spec(self).canonical_name
 }
 
 ///|
 /// The quoting family that implements this profile.
 pub fn ShellProfile::family(self : ShellProfile) -> Shell {
-  match self {
-    Sh | Bash | Dash | Zsh | Ksh | Mksh | GitBash | Msys2 => Posix
-    Cmd => Cmd
-    PowerShell5 | Pwsh7 => PowerShell
-    Fish => Fish
-  }
+  profile_spec(self).family
 }
 
 ///|
@@ -149,7 +235,7 @@ pub fn ShellProfile::family(self : ShellProfile) -> Shell {
 /// language mode. Select `RenderMode::Native` explicitly with
 /// `Command::try_render_profile` or `Command::try_render_mode`.
 pub fn ShellProfile::supports_native(self : ShellProfile) -> Bool {
-  self.family() == PowerShell
+  profile_spec(self).supports_native
 }
 
 ///|
@@ -159,7 +245,7 @@ pub fn ShellProfile::supports_native(self : ShellProfile) -> Bool {
 /// language mode. Select `RenderMode::Batch` explicitly with
 /// `Command::try_render_profile` or `Command::try_render_mode`.
 pub fn ShellProfile::supports_batch(self : ShellProfile) -> Bool {
-  self.family() == Cmd
+  profile_spec(self).supports_batch
 }
 
 ///|
@@ -214,22 +300,27 @@ fn profile_alias(token : String, path_style : Bool) -> ShellProfile? {
     "mksh" => Some(Mksh)
     "fish" => Some(Fish)
     // Shell-specific executable names that are safe in path/`.exe` form.
-    "git-bash" | "git bash" | "gitbash" => Some(GitBash)
+    "git-bash" | "gitbash" => Some(GitBash)
+    "git bash" => if path_style { None } else { Some(GitBash) }
     "msys" | "msys2" | "ucrt64" | "clang64" | "clangarm64" => Some(Msys2)
     "cmd" => Some(Cmd)
     // Bare `powershell` is the PowerShell family alias (see `Shell::parse`);
     // `powershell.exe` and `/path/to/powershell` name the Windows PowerShell
     // 5.1 executable, while `powershell5`/`powershell5.1` are explicit aliases.
     "powershell" => if path_style { Some(PowerShell5) } else { None }
-    "powershell5"
-    | "powershell5.1"
-    | "powershell 5"
+    "powershell5" | "powershell5.1" | "windowspowershell" => Some(PowerShell5)
+    "powershell 5"
     | "powershell 5.1"
-    | "windowspowershell"
     | "windows powershell"
     | "windows powershell 5"
-    | "windows powershell 5.1" => Some(PowerShell5)
-    "pwsh7" | "pwsh" | "pwsh 7" | "powershell7" | "powershell 7" => Some(Pwsh7)
+    | "windows powershell 5.1" =>
+      if path_style {
+        None
+      } else {
+        Some(PowerShell5)
+      }
+    "pwsh7" | "pwsh" | "powershell7" => Some(Pwsh7)
+    "pwsh 7" | "powershell 7" => if path_style { None } else { Some(Pwsh7) }
     // Bare-only convenience aliases. Their names collide with ordinary
     // executables or are not real executable file names.
     "git_bash" | "gitforwindows" | "git for windows" =>
@@ -299,13 +390,16 @@ fn has_exe_suffix(text : String) -> Bool {
 /// Also accepts executable paths (`/bin/zsh`, `powershell.exe`,
 /// `C:\Program Files\PowerShell\7\pwsh.exe`) and family aliases. Profile names
 /// are resolved through [`ShellProfile::parse`], so both parsers agree on every
-/// alias and path form. `Shell::parse` additionally keeps the family-only bare
-/// aliases `posix`/`shell`, `powershell`, `win`/`windows` and `ps`/`ps1`.
-/// Bare `powershell` is the family alias; `powershell.exe`, `/path/powershell`
-/// and `powershell5` are the PowerShell 5.1 profile. Path and `.exe`
-/// inputs only match unambiguous executable names, so `/bin/posix`,
-/// `posix.exe`, `/usr/bin/ps`, `ps.exe` and `win.exe` are rejected by both
-/// parsers.
+/// alias and path form. `Shell::parse` returns only the quoting family;
+/// `ShellProfile::parse` retains the concrete profile. `Shell::parse`
+/// additionally keeps the family-only bare aliases `posix`/`shell`,
+/// `powershell`, `win`/`windows` and `ps`/`ps1`. Bare `powershell` is the
+/// family alias; `powershell.exe`, `/path/powershell` and `powershell5`
+/// resolve to the PowerShell 5.1 profile in `ShellProfile::parse` (and to the
+/// PowerShell family in `Shell::parse`). Path and `.exe` inputs only match
+/// unambiguous executable names, so `/bin/posix`, `posix.exe`, `/usr/bin/ps`,
+/// `ps.exe`, `win.exe`, `/usr/bin/git bash` and `bash .exe` are rejected by
+/// both parsers.
 pub fn Shell::parse(text : String) -> Shell? {
   match ShellProfile::parse(text) {
     Some(profile) => Some(profile.family())

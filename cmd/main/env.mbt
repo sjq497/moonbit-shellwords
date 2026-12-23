@@ -36,18 +36,44 @@ fn EnvSnapshot::from_map(
 }
 
 ///|
+/// Compile-time host platform probe. Windows environment variable names are
+/// case-insensitive regardless of the value of the mutable `OS` environment
+/// variable, so live process snapshots must not infer the platform from env.
+#cfg(platform="windows")
+fn host_is_windows() -> Bool {
+  true
+}
+
+///|
+#cfg(not(platform="windows"))
+fn host_is_windows() -> Bool {
+  false
+}
+
+///|
+/// Runtime fallback for non-native targets (wasm/js): standard Windows
+/// environment markers that survive a user overriding `OS`. Native targets
+/// already know their platform via `#cfg(platform="windows")`; this fallback
+/// makes the CLI behave consistently on wasm/js hosts too. The marker names
+/// are queried in lowercase so the case-sensitive POSIX lookup does not match
+/// the uppercase Windows spellings unless the platform is actually Windows.
+fn windows_environment_hint() -> Bool {
+  @env.get_env_var("systemroot") is Some(_) ||
+  @env.get_env_var("windir") is Some(_) ||
+  @env.get_env_var("comspec") is Some(_) ||
+  @env.get_env_var("pathext") is Some(_)
+}
+
+///|
 /// Build a snapshot from the live process environment.
 ///
 /// `@env.get_env_var` is case-insensitive on Windows and case-sensitive on
 /// POSIX, so this platform probe does not need to guess from arbitrary keys.
+/// Native Windows targets use the compile-time platform; wasm/js targets use
+/// standard Windows environment markers rather than the mutable `OS` value.
 fn EnvSnapshot::from_process() -> EnvSnapshot {
   let entries = @env.get_env_vars()
-  let windows = match @env.get_env_var("OS") {
-    Some(value) => value.trim().to_lower() == "windows_nt"
-    None =>
-      @env.get_env_var("SystemRoot") is Some(_) ||
-      @env.get_env_var("SYSTEMROOT") is Some(_)
-  }
+  let windows = host_is_windows() || windows_environment_hint()
   EnvSnapshot::from_map(entries, windows~)
 }
 

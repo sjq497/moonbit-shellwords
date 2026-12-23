@@ -36,24 +36,32 @@ import json, sys
 print(json.dumps(sys.argv[1:]))
 """
 
-# Documented boundaries of the cmd.exe command line, not bugs in `quote_cmd`.
-# Each entry names the exact observed lossy result that is allowed; any other
-# mismatch is a failure, so corrupting a whitelisted case cannot hide behind a
-# blanket "documented limitation" skip. The script complains when a listed case
-# starts round-tripping unchanged.
+# Direct cmd quoting now caret-escapes `%` (and batch quoting doubles it), so
+# percent expansion is no longer a documented loss. Only LF truncation remains
+# unrepresentable on a one-line cmd.exe command line.
 KNOWN_LIMITATIONS = {
     "line\nbreak": (
         "cmd.exe ends the command line at LF even inside double quotes",
         lambda value, actual: actual == [value.split("\n", 1)[0]],
     ),
-    "%PATH%": (
-        "cmd.exe expands %VAR% even inside double quotes",
-        # Expansion happens before cmd's final token split, so the expanded
-        # PATH is handed to the target as multiple whitespace-separated argv
-        # entries rather than one literal value.
-        lambda value, actual: actual == os.path.expandvars(value).split(),
-    ),
 }
+
+# Extra percent-focused cases (the shared corpus only has "%PATH%") exercised
+# without changing the published 86-value corpus/table count.
+PERCENT_CASES = [
+    "%PATH%",
+    "%",
+    "%%",
+    "%1",
+    "%*",
+    "100%",
+    "a%PATH%b",
+    "a b%PATH%",
+    "a&b%PATH%",
+    'a"%PATH%',
+    "%PATH% tail&echo INJECTED",
+    "x%y%z",
+]
 
 # Extra arguments used to catch cross-argument quote-state corruption. Both
 # contain cmd.exe syntax, so an unbalanced quote in a previous argument turns
@@ -84,7 +92,11 @@ def run_cmd(quoted_args: list[str], dump_script: str, redirect: str | None = Non
     # quoted executable path; a bare `cmd /c "..."` would strip the quotes and
     # hand the metacharacters back to cmd's parser.
     command_line = 'cmd.exe /d /c "' + inner + '"'
-    return subprocess.run(command_line, capture_output=True)
+    try:
+        return subprocess.run(command_line, capture_output=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        sys.stderr.write("cmd.exe timed out after 60s\n")
+        return None
 
 
 def cmd_roundtrip(
@@ -92,6 +104,8 @@ def cmd_roundtrip(
 ) -> list[str] | None:
     """Return the argv a real cmd.exe handed to the dump script."""
     completed = run_cmd(quoted_args, dump_script, redirect)
+    if completed is None:
+        return None
     if completed.returncode != 0:
         sys.stderr.write(completed.stderr.decode("utf-8", "replace"))
         return None
@@ -112,7 +126,11 @@ def main() -> int:
         except (AttributeError, ValueError):
             pass
 
-    quoted = quote_cmd_lexical(CORPUS)
+    cases = list(CORPUS)
+    for value in PERCENT_CASES:
+        if value not in cases:
+            cases.append(value)
+    quoted = quote_cmd_lexical(cases)
     sentinel_quoted = quote_cmd_lexical(SENTINELS)
     dump_script = write_dump_script()
     redirect_dir = tempfile.mkdtemp(prefix="shellwords-cmd-redirect-")
@@ -120,7 +138,7 @@ def main() -> int:
     skipped = 0
     stale = 0
     try:
-        for index, value in enumerate(CORPUS):
+        for index, value in enumerate(cases):
             actual = cmd_roundtrip([quoted[index]], dump_script)
             if value in KNOWN_LIMITATIONS:
                 reason, matches_expected_failure = KNOWN_LIMITATIONS[value]
@@ -171,7 +189,8 @@ def main() -> int:
                 except (OSError, ValueError):
                     pass
                 if (
-                    completed.returncode != 0
+                    completed is None
+                    or completed.returncode != 0
                     or completed.stdout.strip()
                     or redirected != [value]
                 ):
@@ -185,7 +204,8 @@ def main() -> int:
         shutil.rmtree(redirect_dir, ignore_errors=True)
 
     print(
-        f"corpus: {len(CORPUS)} values, {failures} mismatch(es), "
+        f"corpus: {len(cases)} values ({len(CORPUS)} shared + "
+        f"{len(cases) - len(CORPUS)} percent cases), {failures} mismatch(es), "
         f"{skipped} documented limitation(s), {stale} stale limitation(s)"
     )
     return 1 if failures or stale else 0

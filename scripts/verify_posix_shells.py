@@ -214,6 +214,12 @@ def shell_environment(shell: str, all_shells: list[str]) -> dict[str, str]:
         if os.path.isdir(directory) and directory not in extra:
             extra.append(directory)
     env["PATH"] = os.pathsep.join(extra + [env.get("PATH", "")])
+    # MSYS shells rewrite POSIX-looking arguments when launching native
+    # Windows programs (for example /tmp/foo -> C:/Users/.../Temp/foo). The
+    # oracle compares literal argv, so disable conversion for every MSYS-based
+    # shell and clear the opposite override.
+    env["MSYS2_ARG_CONV_EXCL"] = "*"
+    env.pop("MSYS_NO_PATHCONV", None)
     return env
 
 
@@ -232,12 +238,17 @@ def roundtrip(
             "printf %s \"$1\" | base64 | tr -d '\\n'\n"
         )
         script.close()
-        completed = subprocess.run(
-            shell_command(shell, script.name),
-            capture_output=True,
-            env=env,
-            timeout=60,
-        )
+        try:
+            completed = subprocess.run(
+                shell_command(shell, script.name),
+                capture_output=True,
+                env=env,
+                timeout=60,
+            )
+        except subprocess.TimeoutExpired:
+            return 1, b"", "shell timed out after 60s"
+        except OSError as error:
+            return 1, b"", f"cannot run shell: {error}"
     finally:
         try:
             os.unlink(script.name)

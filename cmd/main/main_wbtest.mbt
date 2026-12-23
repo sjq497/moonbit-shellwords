@@ -326,13 +326,137 @@ test "cli: options are validated per subcommand" {
   }
   assert_eq(
     flag_error("split", split_batch),
-    "--batch is only valid for render",
+    "--batch is only valid for quote, join and render",
+  )
+  // `--batch` is valid for quote/join (target compatibility is checked after
+  // shell resolution), but cannot be combined with `--all`.
+  assert_eq(flag_error("quote", split_batch), "<ok>")
+  assert_eq(flag_error("join", split_batch), "<ok>")
+  let quote_batch_all : Flags = {
+    shell: None,
+    comments: false,
+    json: false,
+    all: true,
+    native: false,
+    batch: true,
+    redirect: None,
+  }
+  assert_eq(
+    flag_error("quote", quote_batch_all),
+    "--batch and --all cannot be combined",
   )
   assert_eq(
-    flag_error("quote", split_batch),
-    "--batch is only valid for render",
+    flag_error("join", quote_batch_all),
+    "--batch and --all cannot be combined",
   )
-  assert_eq(flag_error("join", split_batch), "--batch is only valid for render")
+}
+
+///|
+test "cli: positional arity is reported before target resolution" {
+  let env = test_env([])
+  let cases : Array[(Array[String], String)] = [
+    (["quote"], "shellwords: quote needs at least one value"),
+    (["join"], "shellwords: join needs at least one argument"),
+    (["render"], "shellwords: render needs a program"),
+    (["split"], "shellwords: split needs a command line"),
+    (
+      ["split", "a", "b"],
+      "shellwords: split takes a single command line; quote it so it stays one argument",
+    ),
+    (
+      ["init", "extra"],
+      "shellwords: init takes no positional arguments; pass --shell <target>",
+    ),
+  ]
+  for entry in cases {
+    let (args, expected) = entry
+    let result = run_text(args, env)
+    assert_eq(result.exit_code, 1)
+    assert_eq(result.stderr, expected)
+  }
+  // Errors are single-line diagnostics; full help stays behind --help.
+  let missing = run_text(["quote", "a b"], env)
+  assert_eq(missing.stderr.contains("Usage:"), false)
+  assert_eq(missing.stderr.contains("\n"), false)
+  let no_subcommand = run_text([], env)
+  assert_eq(no_subcommand.exit_code, 1)
+  assert_eq(no_subcommand.stderr, "shellwords: missing subcommand")
+  let help = run_text(["help"], env)
+  assert_eq(help.exit_code, 0)
+  assert_eq(help.stdout, usage)
+  assert_true(usage.contains("powershell.exe"))
+  assert_true(usage.contains("powershell5"))
+  assert_true(usage.contains("Windows PowerShell 5.1"))
+  assert_eq(
+    usage.contains(
+      "`powershell`/`powershell.exe` name the Windows PowerShell 5.1",
+    ),
+    false,
+  )
+}
+
+///|
+test "cli: diagnostics escape control characters from user input" {
+  let env = test_env([])
+  let bad_shell = run_text(["quote", "--shell", "bad\nINJECT", "x"], env)
+  assert_eq(bad_shell.exit_code, 1)
+  assert_true(bad_shell.stderr.contains("unknown shell: bad\\nINJECT"))
+  assert_eq(bad_shell.stderr.contains("\n"), false)
+  let bad_option = run_text(["quote", "--bad\nINJECT", "x"], env)
+  assert_eq(bad_option.exit_code, 1)
+  assert_true(bad_option.stderr.contains("unknown option: --bad\\nINJECT"))
+  assert_eq(bad_option.stderr.contains("\n"), false)
+  let bad_subcommand = run_text(["bad\nINJECT"], env)
+  assert_eq(bad_subcommand.exit_code, 1)
+  assert_eq(
+    bad_subcommand.stderr,
+    "shellwords: unknown subcommand: bad\\nINJECT",
+  )
+}
+
+///|
+test "cli: cmd quote and join batch modes" {
+  let env = test_env([])
+  // Direct cmd output caret-escapes `%`; `--batch` doubles it for .bat files.
+  let direct = run_text(["quote", "--shell", "cmd", "%PATH%"], env)
+  assert_eq(direct.exit_code, 0)
+  assert_eq(direct.stdout, "^\"^%PATH^%^\"")
+  let batch = run_text(["quote", "--shell", "cmd", "--batch", "%PATH%"], env)
+  assert_eq(batch.exit_code, 0)
+  assert_eq(batch.stdout, "%%PATH%%")
+  let batch_json = run_text(
+    ["quote", "--shell", "cmd", "--batch", "--json", "a\"%PATH%"],
+    env,
+  )
+  assert_eq(batch_json.exit_code, 0)
+  assert_eq(batch_json.stdout, "[\"^\\\"a\\\\^\\\"%%PATH%%^\\\"\"]")
+  let join_batch = run_text(
+    ["join", "--shell", "cmd", "--batch", "--", "echo", "%PATH%"],
+    env,
+  )
+  assert_eq(join_batch.exit_code, 0)
+  assert_eq(join_batch.stdout, "echo %%PATH%%")
+  let join_batch_json = run_text(
+    ["join", "--shell", "cmd", "--batch", "--json", "--", "echo", "%PATH%"],
+    env,
+  )
+  assert_eq(join_batch_json.exit_code, 0)
+  assert_eq(join_batch_json.stdout, "\"echo %%PATH%%\"")
+  let non_cmd = run_text(["quote", "--shell", "zsh", "--batch", "%PATH%"], env)
+  assert_eq(non_cmd.exit_code, 1)
+  assert_true(
+    non_cmd.stderr.has_prefix("shellwords: --batch requires --shell cmd"),
+  )
+  let all_batch = run_text(["quote", "--all", "--batch", "x"], env)
+  assert_eq(all_batch.exit_code, 1)
+  assert_true(
+    all_batch.stderr.has_prefix(
+      "shellwords: --batch and --all cannot be combined",
+    ),
+  )
+  let ctrlz = run_text(["quote", "--shell", "cmd", "--batch", "a\u{1a}b"], env)
+  assert_eq(ctrlz.exit_code, 1)
+  assert_true(ctrlz.stderr.has_prefix("shellwords: U+001A"))
 }
 
 ///|

@@ -2,7 +2,7 @@
 // See https://docs.moonbitlang.com/en/latest/toolchain/moon/module.html
 name = "sjq497/shellwords"
 
-version = "0.7.0"
+version = "0.8.0"
 
 readme = "README.md"
 
@@ -20,6 +20,7 @@ keywords = [
   "zsh",
   "fish",
   "git-bash",
+  "msys2",
   "cmd",
   "powershell",
   "pwsh",
@@ -28,4 +29,4 @@ keywords = [
 
 preferred_target = "wasm"
 
-description = "Shell argument quoting, escaping and command-line splitting for POSIX shells (bash, zsh, Git Bash), Fish, Windows cmd.exe and PowerShell 5.1/7+, with a zero-dependency command builder and shell profiles."
+description = "Shell argument quoting, escaping and command-line splitting for POSIX shells (sh, dash, bash, zsh, ksh, mksh, Git Bash, MSYS2), Fish, Windows cmd.exe and PowerShell 5.1/7+, with a zero-dependency command builder and shell profiles."

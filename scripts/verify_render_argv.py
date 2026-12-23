@@ -28,6 +28,7 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from shell_oracle_env import clean_powershell_env  # noqa: E402
 from verify_against_shell import CORPUS, powershell_probe_definition, run_cli  # noqa: E402
 from verify_posix_shells import (  # noqa: E402
     candidate_shells,
@@ -37,12 +38,21 @@ from verify_posix_shells import (  # noqa: E402
 
 
 def run_cli_raw(args: list[str]) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["moon", "run", "cmd/main", "--", *args],
-        cwd=ROOT,
-        capture_output=True,
-        timeout=120,
-    )
+    try:
+        return subprocess.run(
+            ["moon", "run", "cmd/main", "--", *args],
+            cwd=ROOT,
+            capture_output=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(
+            ["moon"], 124, b"", b"moon run cmd/main timed out after 120s"
+        )
+    except OSError as error:
+        return subprocess.CompletedProcess(
+            ["moon"], 127, b"", f"cannot run moon: {error}".encode()
+        )
 
 
 def render_with_cli(
@@ -128,6 +138,7 @@ def powershell_version(ps_exe: str) -> tuple[int, int] | None:
                 "$PSVersionTable.PSVersion.Major.ToString() + '.' + $PSVersionTable.PSVersion.Minor.ToString()",
             ],
             capture_output=True,
+            env=clean_powershell_env(),
             timeout=60,
         )
     except (OSError, subprocess.TimeoutExpired):
@@ -185,9 +196,18 @@ def run_ps(
         command.extend(["-ExecutionPolicy", "Bypass"])
     command.extend(["-File", path])
     try:
-        return subprocess.run(
-            command, capture_output=True, env=env, cwd=cwd, timeout=120
-        )
+        try:
+            return subprocess.run(
+                command,
+                capture_output=True,
+                env=clean_powershell_env(env),
+                cwd=cwd,
+                timeout=120,
+            )
+        except subprocess.TimeoutExpired:
+            return subprocess.CompletedProcess(
+                command, 124, b"", b"PowerShell timed out after 120s"
+            )
     finally:
         os.unlink(path)
 
@@ -195,44 +215,65 @@ def run_ps(
 def run_posix(shell: str, body: str, env: dict[str, str], cwd: str) -> subprocess.CompletedProcess:
     path = write_temp(".sh", "#!/bin/sh\n" + body + "\n")
     try:
-        return subprocess.run(
-            shell_command(shell, path),
-            capture_output=True,
-            env=env,
-            cwd=cwd,
-            timeout=120,
-        )
+        try:
+            return subprocess.run(
+                shell_command(shell, path),
+                capture_output=True,
+                env=env,
+                cwd=cwd,
+                timeout=120,
+            )
+        except subprocess.TimeoutExpired:
+            return subprocess.CompletedProcess(
+                [shell], 124, b"", b"POSIX shell timed out after 120s"
+            )
     finally:
         os.unlink(path)
 
 
 def run_cmd(line: str, cwd: str, env: dict[str, str]) -> subprocess.CompletedProcess:
-    path = write_temp(
-        ".bat", "@echo off\r\nchcp 65001 >nul\r\n" + line + "\r\n"
-    )
+    # Run a short, relative batch filename from cwd. Passing the system temp
+    # path to cmd.exe breaks when TMP/TEMP contains spaces, `&` or non-ASCII
+    # characters; the working directory itself is not re-parsed by cmd.
+    path = os.path.join(cwd, "__shellwords_case.bat")
+    with open(path, "w", encoding="utf-8", newline="\r\n") as handle:
+        handle.write("@echo off\r\nchcp 65001 >nul\r\n" + line + "\r\n")
     try:
-        return subprocess.run(
-            ["cmd.exe", "/d", "/c", path],
-            capture_output=True,
-            cwd=cwd,
-            env=env,
-            timeout=120,
-        )
+        try:
+            return subprocess.run(
+                ["cmd.exe", "/d", "/c", "__shellwords_case.bat"],
+                capture_output=True,
+                cwd=cwd,
+                env=env,
+                timeout=120,
+            )
+        except subprocess.TimeoutExpired:
+            return subprocess.CompletedProcess(
+                ["cmd.exe"], 124, b"", b"cmd.exe timed out after 120s"
+            )
     finally:
-        os.unlink(path)
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
 
 
 def run_cmd_direct(
     line: str, cwd: str, env: dict[str, str]
 ) -> subprocess.CompletedProcess:
     command_line = 'cmd.exe /d /c "' + line + '"'
-    return subprocess.run(
-        command_line,
-        capture_output=True,
-        cwd=cwd,
-        env=env,
-        timeout=120,
-    )
+    try:
+        return subprocess.run(
+            command_line,
+            capture_output=True,
+            cwd=cwd,
+            env=env,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(
+            ["cmd.exe"], 124, b"", b"cmd.exe timed out after 120s"
+        )
 
 
 def write_dump(directory: str) -> str:
@@ -413,17 +454,27 @@ def main(argv: list[str] | None = None) -> int:
                 + rendered
                 + "\r\n"
             )
-            batch_path = write_temp(".bat", batch_script)
+            batch_path = os.path.join(work, "__shellwords_batch.bat")
+            with open(batch_path, "w", encoding="utf-8", newline="\r\n") as handle:
+                handle.write(batch_script)
             try:
-                completed = subprocess.run(
-                    ["cmd.exe", "/d", "/c", batch_path],
-                    capture_output=True,
-                    cwd=work,
-                    env=os.environ.copy(),
-                    timeout=120,
-                )
+                try:
+                    completed = subprocess.run(
+                        ["cmd.exe", "/d", "/c", "__shellwords_batch.bat"],
+                        capture_output=True,
+                        cwd=work,
+                        env=os.environ.copy(),
+                        timeout=120,
+                    )
+                except subprocess.TimeoutExpired:
+                    completed = subprocess.CompletedProcess(
+                        ["cmd.exe"], 124, b"", b"cmd.exe timed out after 120s"
+                    )
             finally:
-                os.unlink(batch_path)
+                try:
+                    os.unlink(batch_path)
+                except OSError:
+                    pass
             check_json_stdout("render cmd batch via cmd.exe", completed, batch_values)
         else:
             print("SKIP [render cmd] Windows only"
@@ -505,57 +556,191 @@ def main(argv: list[str] | None = None) -> int:
                     native_values,
                 )
 
-        # 4a. PowerShell 7.3+ Windows-mode regression: `cmd.exe`, batch files
-        # and other targets on PowerShell's legacy-passing list must still
-        # receive exact argv. The library scopes Standard inside its generated
-        # scriptblock instead of relying on the ambient preference.
+        # 4a. PowerShell -> cmd-reparsed targets: `.cmd`/`.bat` and cmd.exe.
+        # cmd.exe re-parses the command line PowerShell hands it, so arguments
+        # need a cmd layer; PowerShell 7.3+ must use the Windows argument
+        # passer instead of Standard. Use a marker-only wrapper (no `%*`
+        # forwarding) for injection and a fixed first-argument wrapper for
+        # exact argv, so batch `%*` limitations cannot mask or fake failures.
         if os.name == "nt":
-            wrapper_values = [
-                "", "a b", 'a"b', "a|b", "a&&b", "tail\\", "a b\\", "x y",
-            ]
-            wrapper = os.path.join(work, "native-args.cmd")
-            with open(wrapper, "w", encoding="ascii", newline="\r\n") as handle:
+            marker_wrapper = os.path.join(work, "marker-wrapper.cmd")
+            with open(marker_wrapper, "w", encoding="utf-8", newline="\r\n") as handle:
                 handle.write(
-                    "@echo off\r\n"
-                    + subprocess.list2cmdline([sys.executable])
-                    + " "
-                    + subprocess.list2cmdline([dump])
-                    + " %*\r\n"
+                    "@echo off\r\nchcp 65001 >nul\r\necho WRAPPER_RAN\r\n"
                 )
-            batch_line = render_with_cli(
-                "powershell", [wrapper, *wrapper_values], native=True
-            )
-            cmd_line = render_with_cli(
-                "powershell",
-                ["cmd.exe", "/d", "/s", "/c", wrapper, *wrapper_values],
-                native=True,
-            )
+            argv_wrapper = os.path.join(work, "argv-wrapper.cmd")
+            with open(argv_wrapper, "w", encoding="utf-8", newline="\r\n") as handle:
+                handle.write(
+                    "@echo off\r\nchcp 65001 >nul\r\n"
+                    + subprocess.list2cmdline([sys.executable])
+                    + ' "dump.py" %1\r\n'
+                )
+            pwned = os.path.join(work, "pwned.txt")
+            injection_payloads = [
+                "x&echo.>pwned.txt",
+                "x|echo.>pwned.txt",
+                "x>pwned.txt",
+                "x^&echo.>pwned.txt",
+                'x"&echo.>pwned.txt',
+                "a&&echo.>pwned.txt",
+                "a||echo.>pwned.txt",
+                "a(b)",
+                "a%PATH%b",
+                "--%",
+                "a\u201cb",
+            ]
+            argv_values = [
+                "", "a b", "x&y", "x|y", "x<y", "x>y", "x^y", "a(b)",
+                "a=b", "a,b", "a;b", "%PATH%", "a!b", "中文", "a\\b", "--%",
+            ]
             for label, ps_exe in powershells:
-                if not label.startswith("pwsh"):
-                    continue
                 for mode_label, preference in native_argument_modes(ps_exe):
-                    completed = run_ps(
-                        ps_exe,
-                        batch_line + "\n",
-                        os.environ.copy(),
-                        native_passing=preference,
+                    for mode_name, native in [("language", False), ("native", True)]:
+                        # Injection: each payload must leave no pwned file and
+                        # still execute the wrapper once.
+                        bad_payload = None
+                        for payload in injection_payloads:
+                            if os.path.exists(pwned):
+                                os.unlink(pwned)
+                            rendered = render_with_cli(
+                                "powershell", [marker_wrapper, payload], native=native
+                            )
+                            completed = run_ps(
+                                ps_exe,
+                                rendered + "\n",
+                                os.environ.copy(),
+                                native_passing=preference,
+                                cwd=work,
+                            )
+                            if (
+                                os.path.exists(pwned)
+                                or completed.returncode != 0
+                                or b"WRAPPER_RAN" not in completed.stdout
+                            ):
+                                bad_payload = (
+                                    f"payload={payload!r} rendered={rendered!r} "
+                                    f"rc={completed.returncode} pwned={os.path.exists(pwned)} "
+                                    f"stdout={completed.stdout[:120]!r} stderr={completed.stderr[:200]!r}"
+                                )
+                                break
+                        if bad_payload is None:
+                            print(
+                                f"OK   [render powershell {mode_name} .cmd injection via {label} [{mode_label}]]"
+                            )
+                        else:
+                            fail(
+                                f"render powershell {mode_name} .cmd injection via {label} [{mode_label}]",
+                                bad_payload,
+                            )
+                        # Exact argv for values that the fixed wrapper can
+                        # forward without batch `%*`/trailing-quote ambiguity.
+                        bad_argv = None
+                        for value in argv_values:
+                            rendered = render_with_cli(
+                                "powershell", [argv_wrapper, value], native=native
+                            )
+                            completed = run_ps(
+                                ps_exe,
+                                rendered + "\n",
+                                os.environ.copy(),
+                                native_passing=preference,
+                                cwd=work,
+                            )
+                            try:
+                                actual = json.loads(
+                                    completed.stdout.decode("utf-8").strip()
+                                )
+                            except (ValueError, UnicodeDecodeError):
+                                actual = None
+                            if completed.returncode != 0 or actual != [value]:
+                                bad_argv = (
+                                    f"value={value!r} rendered={rendered!r} "
+                                    f"actual={actual!r} rc={completed.returncode} "
+                                    f"stderr={completed.stderr[:200]!r}"
+                                )
+                                break
+                        if bad_argv is None:
+                            print(
+                                f"OK   [render powershell {mode_name} .cmd argv via {label} [{mode_label}]]"
+                            )
+                        else:
+                            fail(
+                                f"render powershell {mode_name} .cmd argv via {label} [{mode_label}]",
+                                bad_argv,
+                            )
+                        # cmd.exe target injection: `&`/`>` in the last argument
+                        # must stay an argument to echo, not create pwned.txt.
+                        if os.path.exists(pwned):
+                            os.unlink(pwned)
+                        rendered = render_with_cli(
+                            "powershell",
+                            ["cmd.exe", "/d", "/c", "echo", "x&echo.>pwned.txt"],
+                            native=native,
+                        )
+                        completed = run_ps(
+                            ps_exe,
+                            rendered + "\n",
+                            os.environ.copy(),
+                            native_passing=preference,
+                            cwd=work,
+                        )
+                        if (
+                            os.path.exists(pwned)
+                            or completed.returncode != 0
+                            or b"x&echo.>pwned.txt" not in completed.stdout
+                        ):
+                            fail(
+                                f"render powershell {mode_name} cmd.exe target via {label} [{mode_label}]",
+                                f"rendered={rendered!r} rc={completed.returncode} "
+                                f"pwned={os.path.exists(pwned)} stdout={completed.stdout[:160]!r} "
+                                f"stderr={completed.stderr[:200]!r}",
+                            )
+                        else:
+                            print(
+                                f"OK   [render powershell {mode_name} cmd.exe target via {label} [{mode_label}]]"
+                            )
+            # PATHEXT-resolved batch targets: a bare or relative program name
+            # with no `.cmd` extension can still resolve to a .cmd file. The
+            # runtime guard must detect it and apply the cmd-safe argument layer.
+            pathext_wrapper = os.path.join(work, "pathext-marker.cmd")
+            with open(pathext_wrapper, "w", encoding="utf-8", newline="\r\n") as handle:
+                handle.write("@echo off\r\nchcp 65001 >nul\r\necho WRAPPER_RAN\r\n")
+            pathext_env = os.environ.copy()
+            pathext_env["PATH"] = work + os.pathsep + pathext_env.get("PATH", "")
+            for program in ("pathext-marker", ".\\pathext-marker"):
+                for native in (False, True):
+                    mode_name = "native" if native else "language"
+                    rendered = render_with_cli(
+                        "powershell",
+                        [program, "x&echo.>pwned.txt"],
+                        native=native,
                     )
-                    check_json_stdout(
-                        f"render powershell native .cmd via {label} [{mode_label}]",
-                        completed,
-                        wrapper_values,
-                    )
-                    completed = run_ps(
-                        ps_exe,
-                        cmd_line + "\n",
-                        os.environ.copy(),
-                        native_passing=preference,
-                    )
-                    check_json_stdout(
-                        f"render powershell native cmd.exe via {label} [{mode_label}]",
-                        completed,
-                        wrapper_values,
-                    )
+                    for label, ps_exe in powershells:
+                        for mode_label, preference in native_argument_modes(ps_exe):
+                            if os.path.exists(pwned):
+                                os.unlink(pwned)
+                            completed = run_ps(
+                                ps_exe,
+                                rendered + "\n",
+                                pathext_env,
+                                native_passing=preference,
+                                cwd=work,
+                            )
+                            if (
+                                os.path.exists(pwned)
+                                or completed.returncode != 0
+                                or b"WRAPPER_RAN" not in completed.stdout
+                            ):
+                                fail(
+                                    f"render powershell {mode_name} PATHEXT .cmd via {label} [{mode_label}]",
+                                    f"program={program!r} rendered={rendered!r} "
+                                    f"rc={completed.returncode} pwned={os.path.exists(pwned)} "
+                                    f"stdout={completed.stdout[:120]!r} stderr={completed.stderr[:200]!r}",
+                                )
+                            else:
+                                print(
+                                    f"OK   [render powershell {mode_name} PATHEXT .cmd via {label} [{mode_label}]]"
+                                )
 
         # 4b. Checked CLI rendering rejects known injection boundaries.
         if os.name == "nt":
@@ -708,16 +893,6 @@ def main(argv: list[str] | None = None) -> int:
                 rendered = render_with_cli("posix", [program, "ARG"])
                 expected = f"PROGRAM_RESERVED:{program}:ARG"
                 for shell in posix_shells:
-                    shell_name = os.path.splitext(
-                        os.path.basename(shell).lower()
-                    )[0]
-                    if program == "time" and shell_name == "mksh":
-                        # Debian/Ubuntu mksh keeps `time` as a reserved keyword
-                        # even when the program word is quoted (the MSYS2 mksh
-                        # build resolves an external executable instead). This
-                        # is a documented builtin-precedence boundary, not a
-                        # quoting failure.
-                        continue
                     env = shell_environment(shell, posix_shells)
                     env["PATH"] = fake_bin + os.pathsep + env.get("PATH", "")
                     completed = run_posix(shell, rendered, env, work)
@@ -733,6 +908,56 @@ def main(argv: list[str] | None = None) -> int:
                         print(
                             f"OK   [program position {program} via {os.path.basename(shell)}]"
                         )
+            # Code-executing / command-dispatching builtins must resolve as
+            # external executables rather than evaluating argv as shell code.
+            forced_builtins = [
+                "eval", "exec", "command", "builtin", "source", "trap",
+            ]
+            for program in forced_builtins:
+                path = os.path.join(fake_bin, program)
+                with open(path, "w", encoding="utf-8", newline="\n") as handle:
+                    handle.write(
+                        f'#!/bin/sh\nprintf "PROGRAM_FORCED:{program}:%s" "$1"\n'
+                    )
+                os.chmod(path, 0o755)
+                rendered = render_with_cli("posix", [program, "ARG"])
+                expected = f"PROGRAM_FORCED:{program}:ARG"
+                for shell in posix_shells:
+                    env = shell_environment(shell, posix_shells)
+                    env["PATH"] = fake_bin + os.pathsep + env.get("PATH", "")
+                    completed = run_posix(shell, rendered, env, work)
+                    if (
+                        completed.returncode != 0
+                        or completed.stdout.decode("utf-8", "replace") != expected
+                    ):
+                        fail(
+                            f"forced builtin {program} via {os.path.basename(shell)}",
+                            f"rendered={rendered!r} stdout={completed.stdout!r} stderr={completed.stderr[:200]!r}",
+                        )
+                    else:
+                        print(
+                            f"OK   [forced builtin {program} via {os.path.basename(shell)}]"
+                        )
+            # A literal `.` program must not source its argument; `env '.'`
+            # fails closed because no external `.` executable exists.
+            dot_marker = os.path.join(work, "dot-pwned.txt")
+            dot_script = os.path.join(work, "dot-pwn.sh")
+            with open(dot_script, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(f'echo PWNED > "{dot_marker}"\n')
+            dot_line = render_with_cli("posix", [".", dot_script])
+            for shell in posix_shells:
+                if os.path.exists(dot_marker):
+                    os.unlink(dot_marker)
+                env = shell_environment(shell, posix_shells)
+                env["PATH"] = fake_bin + os.pathsep + env.get("PATH", "")
+                completed = run_posix(shell, dot_line, env, work)
+                if completed.returncode == 0 or os.path.exists(dot_marker):
+                    fail(
+                        f"dot program via {os.path.basename(shell)}",
+                        f"rendered={dot_line!r} rc={completed.returncode} pwned={os.path.exists(dot_marker)}",
+                    )
+                else:
+                    print(f"OK   [dot program fails closed via {os.path.basename(shell)}]")
             # zsh resolves `noglob` and `-` as precommand modifiers even when
             # quoted; the renderer must prefix them with `command` so the
             # external program is executed in every POSIX shell.
@@ -757,34 +982,27 @@ def main(argv: list[str] | None = None) -> int:
                         print(
                             f"OK   [program position {program} via {os.path.basename(shell)}]"
                         )
-            # zsh treats a leading `%` as a job specification; dash/ksh/mksh
-            # can execute the quoted external program. bash>=5.2's own `%`
-            # builtin shadows it even when quoted (documented builtin boundary).
-            pct_shells = [
-                shell
-                for shell in posix_shells
-                if os.path.splitext(os.path.basename(shell).lower())[0]
-                in {"zsh", "dash", "ksh", "mksh"}
-            ]
-            if pct_shells:
-                rendered = render_with_cli("posix", ["%x", "ARG"])
-                for shell in pct_shells:
-                    env = shell_environment(shell, posix_shells)
-                    env["PATH"] = fake_bin + os.pathsep + env.get("PATH", "")
-                    completed = run_posix(shell, rendered, env, work)
-                    if (
-                        completed.returncode != 0
-                        or completed.stdout.decode("utf-8", "replace")
-                        != "PROGRAM_PCT:ARG"
-                    ):
-                        fail(
-                            f"program position %x via {os.path.basename(shell)}",
-                            f"rendered={rendered!r} stdout={completed.stdout!r} stderr={completed.stderr[:200]!r}",
-                        )
-                    else:
-                        print(
-                            f"OK   [program position %x via {os.path.basename(shell)}]"
-                        )
+            # Leading `%` is a zsh job spec and bash >= 5.2 routes it to its
+            # job-control builtin even when quoted; `command env '%x'` forces
+            # external lookup in every POSIX shell.
+            rendered = render_with_cli("posix", ["%x", "ARG"])
+            for shell in posix_shells:
+                env = shell_environment(shell, posix_shells)
+                env["PATH"] = fake_bin + os.pathsep + env.get("PATH", "")
+                completed = run_posix(shell, rendered, env, work)
+                if (
+                    completed.returncode != 0
+                    or completed.stdout.decode("utf-8", "replace")
+                    != "PROGRAM_PCT:ARG"
+                ):
+                    fail(
+                        f"program position %x via {os.path.basename(shell)}",
+                        f"rendered={rendered!r} stdout={completed.stdout!r} stderr={completed.stderr[:200]!r}",
+                    )
+                else:
+                    print(
+                        f"OK   [program position %x via {os.path.basename(shell)}]"
+                    )
         if os.name == "nt":
             cmd_programs = [
                 ("if.cmd", "PROGRAM_CMD_IF", "if"),
@@ -804,13 +1022,16 @@ def main(argv: list[str] | None = None) -> int:
             direct_env["PATH"] = fake_bin + os.pathsep + direct_env.get("PATH", "")
             for _name, marker, program in cmd_programs:
                 rendered = render_with_cli("cmd", [program, "ARG"])
-                completed = run_cmd("cd /d " + subprocess.list2cmdline([fake_bin]) + "\r\n" + rendered, work, os.environ.copy())
+                # Run from fake_bin without embedding its path in a `cd /d`
+                # command: paths containing `&` (even without spaces) would be
+                # re-parsed by cmd.exe if interpolated into the command line.
+                completed = run_cmd(rendered, fake_bin, direct_env)
                 expected = marker + " ARG"
                 if completed.returncode != 0 or completed.stdout.decode("utf-8", "replace").strip() != expected:
                     fail(f"program position {program} via cmd.exe", f"rendered={rendered!r} stdout={completed.stdout!r} stderr={completed.stderr[:200]!r}")
                 else:
                     print(f"OK   [program position {program} via cmd.exe]")
-                direct = run_cmd_direct(rendered, work, direct_env)
+                direct = run_cmd_direct(rendered, fake_bin, direct_env)
                 if direct.returncode != 0 or direct.stdout.decode("utf-8", "replace").strip() != expected:
                     fail(f"program position {program} via cmd.exe direct", f"rendered={rendered!r} stdout={direct.stdout!r} stderr={direct.stderr[:200]!r}")
                 else:
@@ -1046,6 +1267,60 @@ def main(argv: list[str] | None = None) -> int:
                         )
                     else:
                         print(f"OK   [redirect powershell tilde via {label} [{mode}]]")
+            # Provider-qualified paths also expand `~` after the provider
+            # separator; `./` must be inserted after the last `::`.
+            for provider_prefix in (
+                "FileSystem::",
+                "Microsoft.PowerShell.Core\\FileSystem::",
+            ):
+                provider_name = (
+                    f"shellwords-provider-probe-{os.getpid()}-"
+                    f"{'fs' if provider_prefix == 'FileSystem::' else 'core'}.txt"
+                )
+                provider_redirect = provider_prefix + "~/" + provider_name
+                for native in (False, True):
+                    rendered = render_with_cli(
+                        "powershell",
+                        [sys.executable, dump, "HELLO"],
+                        native=native,
+                        redirect=provider_redirect,
+                    )
+                    for label, ps_exe in powershells:
+                        literal_file = os.path.join(tilde_dir, provider_name)
+                        home_file = os.path.join(home_dir, provider_name)
+                        for path in (literal_file, home_file):
+                            try:
+                                os.unlink(path)
+                            except OSError:
+                                pass
+                        completed = run_ps(
+                            ps_exe, rendered + "\n", os.environ.copy(), cwd=work
+                        )
+                        try:
+                            data = json.loads(read_text_auto(literal_file))
+                        except (OSError, ValueError):
+                            data = None
+                        home_touched = os.path.exists(home_file)
+                        for path in (literal_file, home_file):
+                            try:
+                                os.unlink(path)
+                            except OSError:
+                                pass
+                        mode = "native" if native else "language"
+                        if (
+                            completed.returncode != 0
+                            or completed.stdout.strip()
+                            or data != ["HELLO"]
+                            or home_touched
+                        ):
+                            fail(
+                                f"redirect powershell provider tilde via {label} [{mode}]",
+                                f"rendered={rendered!r} data={data!r} home_touched={home_touched} stdout={completed.stdout!r} stderr={completed.stderr[:200]!r}",
+                            )
+                        else:
+                            print(
+                                f"OK   [redirect powershell provider tilde via {label} [{mode}]]"
+                            )
             # Native renderer redirect smoke uses a normal path.
             native_redirect = os.path.join(work, "native out.txt")
             rendered = render_with_cli(

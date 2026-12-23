@@ -39,7 +39,7 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUTPUT = os.path.join(ROOT, "verified_cases_test.mbt")
 
-from shell_oracle_env import clean_shell_env, shell_command  # noqa: E402
+from shell_oracle_env import clean_powershell_env, clean_shell_env, shell_command  # noqa: E402
 
 
 def is_wsl_launcher(path: str) -> bool:
@@ -201,12 +201,17 @@ CORPUS = [
 
 def run_cli(*args: str) -> str:
     """Run the MoonBit CLI and return its stdout."""
-    completed = subprocess.run(
-        ["moon", "run", "cmd/main", "--", *args],
-        cwd=ROOT,
-        capture_output=True,
-        timeout=300,
-    )
+    try:
+        completed = subprocess.run(
+            ["moon", "run", "cmd/main", "--", *args],
+            cwd=ROOT,
+            capture_output=True,
+            timeout=300,
+        )
+    except subprocess.TimeoutExpired:
+        raise SystemExit("moon run cmd/main timed out after 300s")
+    except OSError as error:
+        raise SystemExit(f"cannot run moon run cmd/main: {error}")
     if completed.returncode != 0:
         sys.stderr.write(completed.stderr.decode("utf-8", "replace"))
         raise SystemExit("moon run cmd/main failed")
@@ -268,12 +273,13 @@ def quote_cmd_lexical_slow(value: str) -> str:
     """Full lexical ``quote_cmd`` port for values containing CR/LF or NUL.
 
     Mirrors the library rules: CR/LF always force quoting; values without an
-    embedded double quote use the MSVCRT/``CommandLineToArgvW`` quoting layer,
-    while values with a double quote additionally get the ``cmd.exe`` caret
-    layer (structural quotes as ``^"``, cmd metacharacters caret-escaped, and
-    backslash runs doubled before quote characters).
+    embedded double quote or percent sign use the MSVCRT/``CommandLineToArgvW``
+    quoting layer, while values with a double quote or ``%`` additionally get
+    the ``cmd.exe`` caret layer (structural quotes as ``^"``, cmd metacharacters
+    caret-escaped, ``%`` as ``^%``, and backslash runs doubled before quote
+    characters).
     """
-    if '"' in value:
+    if '"' in value or "%" in value:
         out = ['^"']
         backslashes = 0
         for ch in value:
@@ -286,7 +292,7 @@ def quote_cmd_lexical_slow(value: str) -> str:
                 out.append('\\^"')
             else:
                 backslashes = 0
-                if ch in " \t&|<>^();,=":
+                if ch in " \t&|<>^();,=" or ch == "%":
                     out.append("^")
                 out.append(ch)
         out.append("\\" * backslashes)
@@ -329,9 +335,18 @@ def bash_roundtrip(quoted: str, shell_executable: str) -> bytes:
         shell_dir = os.path.dirname(os.path.abspath(shell_executable))
         env["PATH"] = shell_dir + os.pathsep + env.get("PATH", "")
     try:
-        completed = subprocess.run(
-            shell_command(shell_executable, script), capture_output=True, env=env
-        )
+        try:
+            completed = subprocess.run(
+                shell_command(shell_executable, script),
+                capture_output=True,
+                env=env,
+                timeout=60,
+            )
+        except subprocess.TimeoutExpired:
+            sys.stderr.write(
+                f"shell timed out after 60s while expanding quoted form: {shell_executable}\n"
+            )
+            raise SystemExit("shell timed out")
     finally:
         os.unlink(script)
     if completed.returncode != 0:
@@ -348,14 +363,14 @@ POWERSHELL_PROBE = """\
 function __shellwords_probe {
   param([Parameter(ValueFromRemainingArguments = $true)][object[]] $rest)
   if ($null -eq $rest) { $rest = @() }
-  Write-Output ("COUNT=" + $rest.Count)
+  [Console]::Out.WriteLine("COUNT=" + $rest.Count)
   foreach ($item in $rest) {
     if ($null -eq $item) { $item = "" }
     if (-not ($item -is [string])) {
-      Write-Output ("TYPE=" + $item.GetType().FullName)
+      [Console]::Out.WriteLine("TYPE=" + $item.GetType().FullName)
       exit 3
     }
-    Write-Output ([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($item)))
+    [Console]::Out.WriteLine([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($item)))
   }
 }
 __shellwords_probe <QUOTED>
@@ -393,7 +408,18 @@ def powershell_roundtrip(quoted: str, shell_executable: str) -> list[str] | None
         command += ["-ExecutionPolicy", "Bypass"]
     command += ["-File", script]
     try:
-        completed = subprocess.run(command, capture_output=True)
+        try:
+            completed = subprocess.run(
+                command,
+                capture_output=True,
+                env=clean_powershell_env(),
+                timeout=60,
+            )
+        except subprocess.TimeoutExpired:
+            sys.stderr.write(
+                f"PowerShell timed out after 60s while expanding quoted form: {shell_executable}\n"
+            )
+            return None
     finally:
         os.unlink(script)
     if completed.returncode != 0:
@@ -419,8 +445,8 @@ def powershell_roundtrip(quoted: str, shell_executable: str) -> list[str] | None
 
 def tool_version(command: list[str]) -> str:
     try:
-        completed = subprocess.run(command, capture_output=True)
-    except OSError:
+        completed = subprocess.run(command, capture_output=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
         return "unavailable"
     text = (completed.stdout or completed.stderr).decode("utf-8", "replace")
     return text.strip().splitlines()[0] if text.strip() else "unknown"

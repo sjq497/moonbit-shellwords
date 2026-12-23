@@ -56,6 +56,8 @@ pub fn Command::render_powershell_native(Self, redirect? : String) -> String
 pub fn Command::render_profile(Self, ShellProfile) -> String
 pub fn Command::render_redirect(Self, Shell, String) -> String
 pub fn Command::try_render(Self, Shell, redirect? : String, native? : Bool, batch? : Bool) -> Result[String, RenderError]
+pub fn Command::try_render_create_process(Self) -> Result[String, RenderError]
+pub fn Command::try_render_create_process_args(Self) -> Result[String, RenderError]
 pub fn Command::try_render_mode(Self, Shell, RenderMode, redirect? : String) -> Result[String, RenderError]
 pub fn Command::try_render_profile(Self, ShellProfile, RenderMode, redirect? : String) -> Result[String, RenderError]
 

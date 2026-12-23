@@ -10,15 +10,15 @@ fn build_usage() -> String {
     "",
     "Usage:",
     "  shellwords split [-c|--comments] [--json] [--] <command-line>",
-    "  shellwords quote [-s|--shell <target>] [-a|--all] [--json] [--] <value>...",
-    "  shellwords join  [-s|--shell <target>] [-a|--all] [--json] [--] <program> [arg]...",
+    "  shellwords quote [-s|--shell <target>] [-a|--all] [--batch] [--json] [--] <value>...",
+    "  shellwords join  [-s|--shell <target>] [-a|--all] [--batch] [--json] [--] <program> [arg]...",
     "  shellwords render [-s|--shell <target>] [--native|--batch] [-r|--redirect <path>] [--] <program> [arg]...",
     "  shellwords init  [-s|--shell <target>]",
     "  shellwords help",
     "  shellwords <subcommand> --help|-h",
     "",
     "Targets:",
-    "  " + supported_target_selectors(),
+    "  " + supported_target_selectors(true),
     "",
     "`quote`, `join`, `render` and `init` need a target: pass --shell or set",
     "SHELLWORDS_SHELL. `--shell auto` only reads SHELLWORDS_SHELL; it never",
@@ -27,10 +27,16 @@ fn build_usage() -> String {
     "`init --shell <target>` prints the setup line for that terminal: POSIX",
     "`export`, Fish `set -gx`, cmd `set`, or PowerShell `$env:SHELLWORDS_SHELL`.",
     "`--all` shows the four quoting families (posix, cmd, powershell, fish) and",
-    "cannot be combined with --shell. `powershell`/`powershell.exe` name the",
-    "Windows PowerShell 5.1 profile (with `powershell.exe`/`powershell5`); use",
-    "`powershell`/`ps` for the PowerShell family or `pwsh7` for PowerShell 7+.",
+    "cannot be combined with --shell or --batch. Aliases such as ps, ps1, shell,",
+    "win, windows, pwsh, powershell.exe, git bash and cmdline are accepted.",
+    "Bare `powershell`/`ps`/`ps1` select the PowerShell family; `powershell.exe`,",
+    "`/path/to/powershell` and `powershell5` select the Windows PowerShell 5.1",
+    "profile; `pwsh`/`pwsh7` select PowerShell 7+.",
     "`quote` rejects NUL everywhere and cmd CR/LF (also in --all) like join/render.",
+    "`--batch` requires a cmd target: for `quote`/`join` it emits .bat/.cmd-safe",
+    "percent-doubled fragments, and for `render` it selects the batch renderer.",
+    "Direct cmd `quote`/`join`/`render` output caret-escapes `%` (`^%`); only",
+    "`--batch` output is safe to paste into a .bat/.cmd file.",
     "`render` prints one command line; `--native` requires a PowerShell target,",
     "`--batch` requires cmd, and `--redirect` appends output redirection.",
     "",
@@ -39,7 +45,7 @@ fn build_usage() -> String {
     "it is data, even when it starts with `-`. `--shell=NAME` and",
     "`--redirect=PATH` are also accepted.",
     "",
-    "Exit codes: 0 success, 1 usage/option error, 2 split error.",
+    "Exit codes: 0 success, 1 usage/option/target/input error, 2 split error.",
     "",
     "Examples:",
     "  shellwords split \"git commit -m 'hello world'\"",
@@ -163,7 +169,7 @@ fn parse_flags(rest : Array[String]) -> Result[Parsed, String] {
         return Err("--shell needs a value")
       }
       if !is_valid_shell_selector(value) {
-        return Err("unknown shell: " + value)
+        return Err("unknown shell: " + json_escape(value))
       }
       shell = Some(value)
       i = i + 2
@@ -173,7 +179,7 @@ fn parse_flags(rest : Array[String]) -> Result[Parsed, String] {
         return Err("--shell needs a value")
       }
       if !is_valid_shell_selector(trimmed) {
-        return Err("unknown shell: " + trimmed)
+        return Err("unknown shell: " + json_escape(trimmed))
       }
       shell = Some(trimmed)
       i = i + 1
@@ -215,7 +221,7 @@ fn parse_flags(rest : Array[String]) -> Result[Parsed, String] {
       i = i + 1
     } else if looks_like_option(token) {
       return Err(
-        "unknown option: \{token} (put data that starts with `-` after `--`)",
+        "unknown option: \{json_escape(token)} (put data that starts with `-` after `--`)",
       )
     } else {
       // Options end at the first positional, like getopt: everything after it
@@ -250,7 +256,7 @@ fn validate_flags(command : String, flags : Flags) -> Result[Unit, String] {
         return Err("--native is only valid for render")
       }
       if flags.batch {
-        return Err("--batch is only valid for render")
+        return Err("--batch is only valid for quote, join and render")
       }
       match flags.redirect {
         Some(_) => return Err("--redirect is only valid for render")
@@ -266,12 +272,12 @@ fn validate_flags(command : String, flags : Flags) -> Result[Unit, String] {
           Some(_) => return Err("--all and --shell cannot be combined")
           None => ()
         }
+        if flags.batch {
+          return Err("--batch and --all cannot be combined")
+        }
       }
       if flags.native {
         return Err("--native is only valid for render")
-      }
-      if flags.batch {
-        return Err("--batch is only valid for render")
       }
       match flags.redirect {
         Some(_) => return Err("--redirect is only valid for render")
@@ -306,7 +312,7 @@ fn validate_flags(command : String, flags : Flags) -> Result[Unit, String] {
         return Err("--native is only valid for render")
       }
       if flags.batch {
-        return Err("--batch is only valid for render")
+        return Err("--batch is only valid for quote, join and render")
       }
       match flags.redirect {
         Some(_) => return Err("--redirect is only valid for render")

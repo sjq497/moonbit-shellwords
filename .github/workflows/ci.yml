@@ -22,11 +22,15 @@ env:
 jobs:
   check:
     name: check / fmt / test (${{ matrix.os }})
+    # macos-latest is currently macOS 26 arm64, whose hosted-runner capacity
+    # can leave jobs unacquired for long periods. Use the standard x64 macOS
+    # 15 image for the blocking gate instead.
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
@@ -48,7 +52,7 @@ jobs:
           moon fmt
           moon info
           git diff --exit-code
-          if git status --porcelain --untracked-files=all | grep -E '^\?\? .*\.mbti$'; then
+          if [ -n "$(git ls-files --others --exclude-standard -- '*.mbti')" ]; then
             echo "moon info created an untracked interface file" >&2
             exit 1
           fi
@@ -68,6 +72,7 @@ jobs:
   example:
     name: build and run the example
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
@@ -107,6 +112,7 @@ jobs:
   coverage:
     name: coverage gate
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
@@ -126,6 +132,7 @@ jobs:
   shell-verification:
     name: verify quoting against real shells (Linux)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
@@ -165,7 +172,8 @@ jobs:
 
   macos-shell-verification:
     name: verify quoting against real shells (macOS)
-    runs-on: macos-latest
+    runs-on: macos-15-intel
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
@@ -186,6 +194,7 @@ jobs:
   cmd-verification:
     name: verify cmd.exe and PowerShell 5.1/7+ quoting
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
@@ -214,8 +223,11 @@ jobs:
   package:
     name: package archive smoke test
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
 
       - name: Install MoonBit toolchain
         uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
@@ -223,7 +235,14 @@ jobs:
           version: latest
 
       - name: check release version consistency
-        run: python3 scripts/check_release.py --ref "$GITHUB_REF" --require-clean
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(--ref "$GITHUB_REF" --require-clean)
+          if [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
+            args+=(--require-tag-at-head)
+          fi
+          python3 scripts/check_release.py "${args[@]}"
 
       - name: build and inspect the package archive
         shell: bash

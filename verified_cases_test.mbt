@@ -69,7 +69,7 @@ let verified_cases : Array[VerifiedCase] = [
     input: "a-b_c.d/e:f,g@h%i+j=k",
     posix: "a-b_c.d/e:f,g@h%i+j=k",
     powershell: "'a-b_c.d/e:f,g@h%i+j=k'",
-    cmd: "\"a-b_c.d/e:f,g@h%i+j=k\"",
+    cmd: "^\"a-b_c.d/e:f^,g@h^%i+j^=k^\"",
     powershell_checked: true,
   },
   {
@@ -286,7 +286,7 @@ let verified_cases : Array[VerifiedCase] = [
     input: "%PATH%",
     posix: "%PATH%",
     powershell: "'%PATH%'",
-    cmd: "%PATH%",
+    cmd: "^\"^%PATH^%^\"",
     powershell_checked: true,
   },
   {

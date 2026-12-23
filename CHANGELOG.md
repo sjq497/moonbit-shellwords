@@ -4,6 +4,122 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-23
+
+### Security
+
+- PowerShell language and native rendering now treat `.cmd`/`.bat` and
+  `cmd.exe` as cmd-reparsed targets: every argument is first quoted through
+  the direct-cmd caret layer and then wrapped as a PowerShell single-quoted
+  literal, while PowerShell 7.3+ temporarily selects
+  `$PSNativeCommandArgumentPassing = 'Windows'` instead of `Standard`.
+  Previously `& 'wrapper.cmd' 'x&echo.>pwned.txt'` let cmd.exe execute a second
+  command in PowerShell 5.1 and pwsh 7; the Standard argument passer also
+  strips cmd-layer quotes for these targets. Because PATHEXT can resolve an
+  extensionless program name (or even `marker.exe` when only `marker.exe.cmd`
+  exists) to a batch file, arguments containing cmd-sensitive characters now
+  wrap the invocation in a runtime `GetCommand` guard: the cmd-safe layer is
+  selected only when the resolved Application path ends in `.cmd`/`.bat`,
+  while real `.exe`/cmdlet/function targets keep normal PowerShell argument
+  passing. Safe arguments keep compact output unchanged. Checked native
+  rendering accepts `%`, smart quotes and a literal `--%` in **arguments** for
+  cmd targets; a `%` in the cmd-target program path is rejected/fails closed
+  (only line separators remain `PowerShellNativeUnsupported` in native mode),
+  and unchecked cmd-target rendering fails closed with a harmless literal when
+  a line break is present.
+- Direct `quote_cmd` now caret-escapes `%` (`^%`) and routes any value
+  containing `%` or `"` through the cmd caret layer, so `%VAR%`/`%PATH%` are no
+  longer expanded by direct `cmd.exe` command lines. `quote_cmd_batch` keeps a
+  separate batch lexical layer that doubles `%` instead of emitting `^%`
+  (single `^%` does not survive batch percent expansion). CLI `quote`/`join`
+  direct cmd output is direct-cmd-safe; `--batch` produces `.bat`/`.cmd`-safe
+  output.
+- POSIX program position now routes `eval`, `exec`, `command`, `builtin`,
+  `.`, `source`, `trap`, `time` and leading-`%` job-spec names through
+  `command env '<program>'`. This fixes bash >= 5.2 routing quoted `%x` to its
+  job-control builtin, fixes Debian/Ubuntu mksh keeping quoted `time` as a
+  reserved word, and prevents `eval`/`.`/`source` from evaluating or sourcing
+  argv instead of running an external executable.
+- Fish program position now also forces `exit` through `env 'exit'`, so
+  rendering `["exit", "0"]` cannot terminate the current shell.
+- CLI diagnostics escape control characters in user-supplied selectors,
+  options and subcommands (`bad\nINJECT` is printed as `bad\\nINJECT`), are
+  single-line, and validate positional arity before target resolution so
+  missing `SHELLWORDS_SHELL` cannot hide `quote needs at least one value` or
+  `init takes no positional arguments`.
+
+### Added
+
+- `Command::try_render_create_process()` and
+  `Command::try_render_create_process_args()` provide checked raw
+  CreateProcess rendering that rejects NUL with `NulInProgram` /
+  `NulInArgument(index)`.
+- CLI `quote --batch` / `join --batch` for cmd targets (`--batch` requires
+  `--shell cmd`, cannot be combined with `--all`, and rejects U+001A/CR/LF).
+- `ShellProfile` now uses a single internal `ProfileSpec` table for canonical
+  name, family and native/batch capabilities; `Command::try_render_profile`
+  and CLI `Target` validate modes against the concrete profile first.
+- `scripts/check_release.py` validates `moon.mod` metadata (`name`,
+  `repository`, `readme`, `license`, `description`), rejects malformed
+  `--ref` values (complete `refs/tags|heads|pull/...` format, no empty
+  suffixes, `..` traversal or control characters), and adds
+  `--require-tag-at-head` (tag must exist and peel to HEAD). CI package checks
+  use it on tag refs.
+- `scripts/shell_oracle_env.py` adds `clean_powershell_env()` to remove
+  `PSModulePath` overrides; the PowerShell probe uses
+  `[Console]::Out.WriteLine` instead of a shadowable cmdlet.
+- Real-shell verification now covers PowerShell cmd-target injection and argv
+  (marker wrapper without `%*` + fixed first-argument wrapper + PATHEXT
+  extensionless `pathext-marker` via PATH and `.\`) across PS5.1, pwsh
+  default/Legacy/Standard; direct cmd percent cases; forced POSIX
+  builtins/dot fail-closed; Fish `exit`; provider-qualified `~` redirects.
+- `scripts/test_scripts.py` now builds real temporary git repositories to
+  test clean/untracked/ignored paths, tag-at-head and malformed refs.
+
+### Fixed
+
+- PowerShell provider-qualified redirect paths (`FileSystem::~/...`,
+  `Microsoft.PowerShell.Core\FileSystem::~/...`) now insert `./` after the
+  first `::` of a recognized FileSystem provider prefix
+  (`FileSystem::./~/...`), preventing PowerShell from writing into the user's
+  home directory; later `::` sequences remain filename data and unknown
+  prefixes are untouched.
+- `ShellProfile::parse` no longer accepts multi-word aliases in path/`.exe`
+  form (`/usr/bin/git bash`, `powershell 5.exe`) or `.exe` names with leading
+  whitespace (`bash .exe`); bare multi-word aliases remain supported.
+- `EnvSnapshot::from_process` determines Windows environment-name folding from
+  the compile-time host platform on native targets and standard Windows
+  environment markers (`SystemRoot`/`windir`/`ComSpec`/`PATHEXT`) on wasm/js
+  targets, instead of the user-mutable `OS` environment variable.
+- CLI `--help` now states the correct PowerShell selector semantics: bare
+  `powershell`/`ps`/`ps1` is the family alias, while
+  `powershell.exe`/`powershell5` select the Windows PowerShell 5.1 profile and
+  `pwsh`/`pwsh7` select PowerShell 7+.
+- CI macOS gates use `macos-15-intel` instead of the capacity-constrained
+  `macos-latest` arm64 image; all jobs have `timeout-minutes`. Untracked
+  `.mbti` detection uses `git ls-files --others` so paths with spaces/non-ASCII
+  characters are not missed.
+- Verification scripts now use timeouts for external shell calls, pass
+  `MSYS2_ARG_CONV_EXCL=*` to MSYS shells, clean `PSModulePath` for PowerShell,
+  honor an invalid `SHELLWORDS_FISH` override as a hard failure, and run
+  temporary batch files from the working directory with relative names so
+  `TMP`/`TEMP` containing spaces, Unicode or `&` works.
+- README clarifies that `split` returns lexical words (not expanded argv,
+  including `~` and zsh `=cmd`), that interactive zsh comments differ, that
+  a trailing EOF backslash is a fail-closed `TrailingEscape`, and that CRLF
+  stripping depends on the host shell/input channel.
+
+### Changed
+
+- Version bumped to 0.8.0; `moon.mod` description/keywords now list sh, dash,
+  ksh, mksh and MSYS2. Module test count is now 108 (85 library + 23 CLI);
+  core library coverage remains 100%. README API table, CLI examples,
+  verification notes and release flow are updated.
+- Split `quoting.mbt` into dialect files (`quoting_posix.mbt`,
+  `quoting_fish.mbt`, `quoting_cmd.mbt`, `quoting_powershell.mbt`) and moved
+  shared/PowerShell redirect path rules into `redirect.mbt`; public API is
+  unchanged.
+
 ## [0.7.0] - 2026-12-22
 
 ### Security

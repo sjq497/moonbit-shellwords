@@ -24,6 +24,11 @@ ISOLATED_ENV_KEYS = (
 #: Prefix of Bash's exported-function environment entries (``BASH_FUNC_x%%``).
 ISOLATED_ENV_PREFIXES = ("BASH_FUNC_",)
 
+#: PowerShell module-search overrides. ``-NoProfile`` does not stop Windows
+#: PowerShell 5.1 from auto-loading a module from ``PSModulePath`` that can
+#: shadow probe commands such as ``Write-Output``.
+POWERSHELL_ISOLATED_KEYS = ("PSMODULEPATH",)
+
 
 def clean_shell_env(env: dict[str, str] | None = None) -> dict[str, str]:
     """Return a copy of ``env`` (default: process env) without startup hooks.
@@ -40,6 +45,21 @@ def clean_shell_env(env: dict[str, str] | None = None) -> dict[str, str]:
     for key in list(cleaned):
         upper = key.upper()
         if any(upper.startswith(prefix) for prefix in ISOLATED_ENV_PREFIXES):
+            cleaned.pop(key, None)
+    return cleaned
+
+
+def clean_powershell_env(env: dict[str, str] | None = None) -> dict[str, str]:
+    """Return a copy of ``env`` without user PowerShell module-path overrides.
+
+    Windows PowerShell 5.1 auto-loads modules from ``PSModulePath`` even with
+    ``-NoProfile``; a malicious or broken user module can define a function
+    named ``Write-Output`` and corrupt every probe result. Removing the
+    override lets PowerShell compute its built-in default module path.
+    """
+    cleaned = dict(os.environ if env is None else env)
+    for key in list(cleaned):
+        if key.upper() in POWERSHELL_ISOLATED_KEYS:
             cleaned.pop(key, None)
     return cleaned
 

@@ -23,14 +23,38 @@ fn property_argv_contains_nul(args : Array[String]) -> Bool {
 }
 
 ///|
-/// `Shell::Posix.join` prefixes the zsh precommand names `-` and `noglob`
-/// with `command` in program position, so join -> split yields one extra
-/// leading word for those argv vectors. Every other program name round-trips
-/// unchanged.
+/// Whether `program` is rendered through an external launcher in POSIX
+/// program position. Mirrors the library's program-position policy:
+/// `-`/`noglob` get `command`, while leading-`%` job-spec names and
+/// code-executing builtins get `command env`.
+fn expected_posix_launcher(program : String) -> Array[String] {
+  if program == "-" || program == "noglob" {
+    ["command"]
+  } else if program == "eval" ||
+    program == "exec" ||
+    program == "command" ||
+    program == "builtin" ||
+    program == "." ||
+    program == "source" ||
+    program == "trap" ||
+    program == "time" ||
+    (program.length() > 0 && program[0:1].to_owned() == "%") {
+    ["command", "env"]
+  } else {
+    []
+  }
+}
+
+///|
+/// `Shell::Posix.join` adds a launcher prefix for zsh precommand names,
+/// leading-`%` job-spec names and code-executing builtins, so join -> split
+/// yields the prefix words followed by the original argv.
 fn expected_posix_join_roundtrip(args : Array[String]) -> Array[String] {
   let expected : Array[String] = []
-  if args.length() > 0 && (args[0] == "-" || args[0] == "noglob") {
-    expected.push("command")
+  if args.length() > 0 {
+    for word in expected_posix_launcher(args[0]) {
+      expected.push(word)
+    }
   }
   for arg in args {
     expected.push(arg)

@@ -75,12 +75,29 @@ test "profile: single alias registry keeps both parsers in sync" {
   let path_ambiguous = [
     "/usr/bin/git_bash", "git_bash.exe", "/usr/bin/gitforwindows", "gitforwindows.exe",
     "/usr/bin/cmdline", "cmdline.exe", "/usr/bin/ps5", "ps5.exe", "/usr/bin/winps",
-    "winps.exe", "/usr/bin/ps7", "ps7.exe", "git for windows.exe",
+    "winps.exe", "/usr/bin/ps7", "ps7.exe", "git for windows.exe", "/usr/bin/git bash",
+    "git bash.exe", "C:/x/powershell 5", "powershell 5.exe", "/usr/bin/powershell 5.1",
+    "powershell 5.1.exe", "windows powershell.exe", "/usr/bin/windows powershell 5.1",
+    "pwsh 7.exe", "/usr/bin/powershell 7", "bash .exe", "C:\\tmp\\bash .exe", "fish .exe",
+    "powershell .exe", "zsh .exe", "/usr/bin/git-bash .exe",
   ]
   for selector in path_ambiguous {
     assert_eq(@shellwords.ShellProfile::parse(selector), None)
     assert_eq(@shellwords.Shell::parse(selector), None)
   }
+  // Multi-word aliases remain available as bare selectors.
+  assert_eq(
+    @shellwords.ShellProfile::parse("git bash"),
+    Some(@shellwords.ShellProfile::GitBash),
+  )
+  assert_eq(
+    @shellwords.ShellProfile::parse("powershell 5.1"),
+    Some(@shellwords.ShellProfile::PowerShell5),
+  )
+  assert_eq(
+    @shellwords.ShellProfile::parse("pwsh 7"),
+    Some(@shellwords.ShellProfile::Pwsh7),
+  )
   // Unambiguous executable names continue to work in path/`.exe` form.
   let executable_paths : Array[(String, @shellwords.ShellProfile)] = [
     ("C:\\Program Files\\Git\\bin\\bash.exe", @shellwords.ShellProfile::Bash),
@@ -184,13 +201,15 @@ test "profile: try_render_profile selects strict modes" {
       ),
     ),
   )
+  let language = percent.render_profile(@shellwords.ShellProfile::PowerShell5)
+  assert_true(language.contains("GetCommand('python'"))
   assert_eq(
     percent.try_render_profile(
       @shellwords.ShellProfile::PowerShell5,
       @shellwords.RenderMode::Language,
       redirect="a[b].txt",
     ),
-    Ok("& 'python' 'a%b' | Out-File -LiteralPath 'a[b].txt'"),
+    Ok(language + " | Out-File -LiteralPath 'a[b].txt'"),
   )
 }
 
@@ -533,6 +552,14 @@ test "cmd program position: leading @ with embedded quote is caret-escaped" {
     @shellwords.Command::new("@x\"&%PATH%").render_cmd_batch(),
     "^\"@x\\^\"^&%%PATH%%^\"",
   )
+  // A forced-quoted command-position word containing `%` also uses the caret
+  // layer (not plain double quotes, where cmd.exe would expand %VAR%).
+  assert_eq(
+    @shellwords.Command::new("rem%PATH%")
+    .arg("ARG")
+    .render(@shellwords.Shell::Cmd),
+    "^\"rem^%PATH^%^\" ARG",
+  )
 }
 
 ///|
@@ -614,23 +641,44 @@ test "powershell program position: literal tilde paths get ./ prefix" {
 }
 
 ///|
-test "posix program position: zsh precommand modifiers are forced external" {
-  for word in ["noglob", "-"] {
+test "posix program position: code-executing builtins and job-spec names are forced external" {
+  for
+    word in [
+      "noglob", "-", "%x", "%", "eval", "exec", "command", "builtin", ".", "source",
+      "trap", "time",
+    ] {
+    let expected = if word == "noglob" || word == "-" {
+      "command '" + word + "' ARG"
+    } else {
+      "command env '" + word + "' ARG"
+    }
     assert_eq(
       @shellwords.Command::new(word).arg("ARG").render(@shellwords.Shell::Posix),
-      "command '" + word + "' ARG",
+      expected,
     )
+    assert_eq(@shellwords.Shell::Posix.join([word, "ARG"]), expected)
   }
-  // Builtins remain in the documented builtin-precedence boundary.
+  // Ordinary builtins remain in the documented builtin-precedence boundary:
+  // wrapping every POSIX builtin in `env` would break commands that have no
+  // external implementation.
   assert_eq(
-    @shellwords.Command::new("builtin")
-    .arg("ARG")
-    .render(@shellwords.Shell::Posix),
-    "builtin ARG",
+    @shellwords.Command::new("echo").arg("ARG").render(@shellwords.Shell::Posix),
+    "echo ARG",
   )
   assert_eq(
-    @shellwords.Command::new("exec").arg("ARG").render(@shellwords.Shell::Posix),
-    "exec ARG",
+    @shellwords.Command::new("printf")
+    .arg("%s")
+    .arg("ARG")
+    .render(@shellwords.Shell::Posix),
+    "printf %s ARG",
+  )
+  // Forced names in argument position stay ordinary words.
+  assert_eq(
+    @shellwords.Command::new("git")
+    .arg("eval")
+    .arg("time")
+    .render(@shellwords.Shell::Posix),
+    "git eval time",
   )
   // Ordinary programs are untouched.
   assert_eq(

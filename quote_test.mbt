@@ -149,9 +149,15 @@ test "quote_cmd: shell metacharacters are quoted" {
   assert_eq(@shellwords.quote_cmd("a;b"), "\"a;b\"")
   assert_eq(@shellwords.quote_cmd("a,b"), "\"a,b\"")
   assert_eq(@shellwords.quote_cmd("a=b"), "\"a=b\"")
-  // `cmd.exe` expands `%VAR%` even inside double quotes, so quoting would not
-  // help; this is the documented boundary, not a bug.
-  assert_eq(@shellwords.quote_cmd("%PATH%"), "%PATH%")
+  // Direct cmd quoting caret-escapes `%` so `%VAR%` is not expanded by
+  // cmd.exe; batch quoting doubles `%` instead (see quote_cmd_batch tests).
+  assert_eq(@shellwords.quote_cmd("%PATH%"), "^\"^%PATH^%^\"")
+  assert_eq(@shellwords.quote_cmd("a%PATH%b"), "^\"a^%PATH^%b^\"")
+  assert_eq(@shellwords.quote_cmd("%1"), "^\"^%1^\"")
+  assert_eq(@shellwords.quote_cmd("%%"), "^\"^%^%^\"")
+  assert_eq(@shellwords.quote_cmd("100%"), "^\"100^%^\"")
+  assert_eq(@shellwords.quote_cmd("a b%PATH%"), "^\"a^ b^%PATH^%^\"")
+  assert_eq(@shellwords.quote_cmd("a\"%PATH%"), "^\"a\\^\"^%PATH^%^\"")
   // Ordinary paths and non-metacharacters stay bare.
   assert_eq(
     @shellwords.quote_cmd("C:\\Windows\\System32"),
@@ -179,6 +185,10 @@ test "quote_cmd_batch: percent signs are doubled for batch files" {
   assert_eq(@shellwords.quote_cmd_batch("%%"), "%%%%")
   assert_eq(@shellwords.quote_cmd_batch("a b%"), "\"a b%%\"")
   assert_eq(@shellwords.quote_cmd_batch("A&B%1"), "\"A&B%%1\"")
+  // Embedded quotes use the caret layer without `^%`; percent signs are
+  // doubled for batch expansion instead (single `^%` does not survive .bat).
+  assert_eq(@shellwords.quote_cmd_batch("a\"%PATH%"), "^\"a\\^\"%%PATH%%^\"")
+  assert_eq(@shellwords.quote_cmd_batch("a b%PATH%"), "\"a b%%PATH%%\"")
   // Delayed expansion must be disabled by the batch file for literal `!`.
   assert_eq(@shellwords.quote_cmd_batch("!x"), "!x")
   // Ctrl-Z is stripped by the unchecked batch helper; try_render reports it.

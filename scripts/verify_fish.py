@@ -40,9 +40,11 @@ from verify_against_shell import CORPUS, run_cli  # noqa: E402
 
 def find_fish() -> str:
     override = os.environ.get("SHELLWORDS_FISH")
-    candidates: list[str] = []
     if override:
-        candidates.append(override)
+        # An explicit override is authoritative: do not silently fall back to
+        # a different Fish installation when the requested path is missing.
+        return override if os.path.isfile(override) else ""
+    candidates: list[str] = []
     found = shutil.which("fish")
     if found:
         candidates.append(found)
@@ -91,13 +93,22 @@ def run_fish_script(
     handle.write(script)
     handle.close()
     try:
-        return subprocess.run(
-            [fish_exe, "--no-config", handle.name],
-            cwd=cwd,
-            env=fish_env(fish_exe),
-            capture_output=True,
-            timeout=timeout,
-        )
+        try:
+            return subprocess.run(
+                [fish_exe, "--no-config", handle.name],
+                cwd=cwd,
+                env=fish_env(fish_exe),
+                capture_output=True,
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            return subprocess.CompletedProcess(
+                [fish_exe], 124, b"", f"fish timed out after {timeout}s".encode()
+            )
+        except OSError as error:
+            return subprocess.CompletedProcess(
+                [fish_exe], 127, b"", f"cannot run fish: {error}".encode()
+            )
     finally:
         os.unlink(handle.name)
 
@@ -150,15 +161,29 @@ def main(argv: list[str] | None = None) -> int:
 
     fish_exe = find_fish()
     if not fish_exe:
+        override = os.environ.get("SHELLWORDS_FISH")
+        if override:
+            print(
+                f"SHELLWORDS_FISH does not exist or is not a file: {override}",
+                file=sys.stderr,
+            )
+            return 1
         if args.require_fish:
             print("fish executable not found (set SHELLWORDS_FISH)", file=sys.stderr)
             return 1
         print("SKIP [fish verification] no fish executable found")
         return 0
 
-    version = subprocess.run(
-        [fish_exe, "--version"], capture_output=True, env=fish_env(fish_exe)
-    )
+    try:
+        version = subprocess.run(
+            [fish_exe, "--version"],
+            capture_output=True,
+            env=fish_env(fish_exe),
+            timeout=20,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        print(f"cannot query fish version: {error}", file=sys.stderr)
+        return 1
     print(
         f"{fish_exe} ["
         + version.stdout.decode("utf-8", "replace").strip()
@@ -235,6 +260,7 @@ def main(argv: list[str] | None = None) -> int:
             ([".", "pwn.fish"], "env '.' pwn.fish"),
             (["source", "pwn.fish"], "env 'source' pwn.fish"),
             (["eval", "echo PWNED"], "env 'eval' 'echo PWNED'"),
+            (["exit", "0"], "env 'exit' 0"),
         ]
         for keyword_args, expected_line in keyword_cases:
             keyword_line = run_cli(
@@ -260,13 +286,16 @@ def main(argv: list[str] | None = None) -> int:
             [".", "pwn.fish"],
             ["source", "pwn.fish"],
             ["eval", "echo PWNED"],
+            ["exit", "0"],
         ]
         for program_args in hostile_programs:
             hostile_line = run_cli(
                 "render", "--shell", "fish", "--", *program_args
             ).rstrip("\r\n")
-            completed = run_fish_script(fish_exe, hostile_line + "\n", work)
-            if b"PWNED" in completed.stdout:
+            completed = run_fish_script(
+                fish_exe, hostile_line + "\necho STILL_HERE\n", work
+            )
+            if b"PWNED" in completed.stdout or b"STILL_HERE" not in completed.stdout:
                 failures += 1
                 print(
                     f"FISH PROGRAM INJECTION: {program_args!r} rendered {hostile_line!r} "

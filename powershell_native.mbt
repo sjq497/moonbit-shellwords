@@ -119,75 +119,24 @@ fn check_powershell_native(
   if is_powershell_native_unsupported(program) {
     return Err(PowerShellNativeUnsupported)
   }
+  if is_cmd_reparsed_program(program) {
+    // The cmd-target branch quotes arguments through the direct-cmd caret
+    // layer before wrapping them as PowerShell literals. `%`, smart quotes and
+    // a literal `--%` are therefore safe there; only line breaks remain
+    // unrepresentable in a cmd.exe command line.
+    for arg in args {
+      if contains_powershell_native_line_break(arg) {
+        return Err(PowerShellNativeUnsupported)
+      }
+    }
+    return Ok(())
+  }
   for arg in args {
     if is_powershell_native_unsupported(arg) {
       return Err(PowerShellNativeUnsupported)
     }
   }
   Ok(())
-}
-
-///|
-/// Whether a PowerShell redirection target contains provider wildcard
-/// characters and therefore must go through `Out-File -LiteralPath`.
-fn has_powershell_wildcard(value : String) -> Bool {
-  for c in value {
-    if c == '*' || c == '?' || c == '[' || c == ']' {
-      return true
-    }
-  }
-  false
-}
-
-///|
-/// PowerShell expands a leading `~` in provider paths even inside single
-/// quotes and with `Out-File -LiteralPath`, so `'~/out.txt'` would silently
-/// write to the user's home directory instead of a literal `~` directory.
-/// Prefixing `./` keeps the path relative and literal (`./~/out.txt`), which
-/// both `>` and `-LiteralPath` resolve without tilde expansion.
-fn powershell_literal_path(path : String) -> String {
-  let chars = path.to_array()
-  if chars.length() > 0 && chars[0] == '~' {
-    "./" + path
-  } else {
-    path
-  }
-}
-
-///|
-/// PowerShell redirection suffix for `path`: `>` normally, or `Out-File
-/// -LiteralPath` when the path contains provider wildcard characters. A
-/// leading `~` is neutralised with `./` first so it cannot expand to the home
-/// directory.
-fn powershell_redirect_suffix(path : String) -> String {
-  let literal_path = powershell_literal_path(path)
-  let quoted_path = quote_powershell(literal_path)
-  if has_powershell_wildcard(literal_path) {
-    " | Out-File -LiteralPath " + quoted_path
-  } else {
-    " > " + quoted_path
-  }
-}
-
-///|
-/// Append an output redirection for `path`.
-///
-/// PowerShell resolves `>` targets as provider wildcard patterns even when the
-/// path is quoted, so paths containing `*`, `?`, `[` or `]` use
-/// `Out-File -LiteralPath` instead.
-fn append_output_redirect(
-  command : String,
-  shell : Shell,
-  path : String,
-) -> String {
-  if shell == Cmd &&
-    (contains_cmd_line_break(path) || command == cmd_line_break_rem) {
-    return cmd_line_break_rem
-  }
-  match shell {
-    PowerShell => command + powershell_redirect_suffix(path)
-    _ => "\{command} > \{shell.quote(path)}"
-  }
 }
 
 ///|
@@ -282,8 +231,43 @@ fn render_powershell_native_command(
   let program_literal = quote_powershell_always(
     powershell_literal_path(program),
   )
+  // cmd.exe and batch files re-parse the command line after PowerShell hands
+  // it over. PowerShell's Standard argument passer only protects MSVCRT
+  // syntax, so `&`/`|`/`>` in an argument can still execute a second cmd
+  // command (or corrupt argv). Use cmd-layer quoting and select the Windows
+  // argument passer on PowerShell 7.3+; PS5.1/7.0-7.2 already use the legacy
+  // cmd-compatible passer.
+  if is_cmd_reparsed_program(program) && has_percent_sign(program) {
+    return powershell_cmd_program_percent_notice
+  }
+  if is_cmd_reparsed_program(program) && args.length() > 0 {
+    if contains_powershell_native_line_break(program) {
+      return powershell_cmd_line_break_notice
+    }
+    for arg in args {
+      if contains_powershell_native_line_break(arg) {
+        return powershell_cmd_line_break_notice
+      }
+    }
+    let invocation = powershell_cmd_invocation(program, args)
+    let redirect_suffix = match redirect {
+      Some(path) => powershell_redirect_suffix(path)
+      None => ""
+    }
+    let body = powershell_forwarding(invocation + redirect_suffix)
+    return powershell_preference_wrapper(body)
+  }
   if args.length() == 0 {
     let base = "& \{program_literal}"
+    if has_percent_sign(program) {
+      let with_redirect = match redirect {
+        Some(path) => append_output_redirect(base, PowerShell, path)
+        None => base
+      }
+      return powershell_cmd_guard_wrapper(
+        program, with_redirect, powershell_cmd_program_percent_notice,
+      )
+    }
     return match redirect {
       Some(path) => append_output_redirect(base, PowerShell, path)
       None => base
@@ -353,15 +337,19 @@ fn render_powershell_native_command(
     redirect_suffix +
     " }"
   }
-  let buf = StringBuilder()
-  buf.write_string(
-    "& { if ((($PSVersionTable.PSVersion.Major -gt 7) -or ($PSVersionTable.PSVersion.Major -eq 7 -and $PSVersionTable.PSVersion.Minor -ge 3))) { $PSNativeCommandArgumentPassing = 'Standard'; ",
-  )
-  buf.write_string(ps7_branch)
-  buf.write_string(" } else { ")
-  buf.write_string(legacy_branch)
-  buf.write_string(" } }")
-  return buf.to_string()
+  let normal_branch = "if ((($PSVersionTable.PSVersion.Major -gt 7) -or ($PSVersionTable.PSVersion.Major -eq 7 -and $PSVersionTable.PSVersion.Minor -ge 3))) { $PSNativeCommandArgumentPassing = 'Standard'; " +
+    ps7_branch +
+    " } else { " +
+    legacy_branch +
+    " }"
+  if has_percent_sign(program) || powershell_args_need_cmd_guard(args) {
+    let cmd_branch = powershell_cmd_branch(
+      program,
+      powershell_cmd_invocation(program, args) + redirect_suffix,
+    )
+    return powershell_cmd_guard_wrapper(program, normal_branch, cmd_branch)
+  }
+  "& { " + normal_branch + " }"
 }
 
 ///|
