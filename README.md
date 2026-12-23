@@ -342,7 +342,7 @@ moon coverage analyze -p sjq497/shellwords
 
 当前：**模块共 108 个测试全部通过（库包 85 个 + CLI 包 23 个；根目录 `moon test` 的 108 已包含 CLI 包）**，核心包 `sjq497/shellwords` **行覆盖 100%**（`cmd/main` 与 `examples` 属于可执行包，未计入覆盖率门槛）。
 
-CI（[`.github/workflows/ci.yml`](https://github.com/sjq497/moonbit-shellwords/blob/main/.github/workflows/ci.yml)）在三个操作系统上跑 `moon check --deny-warn`、`moon fmt` + `moon info` 后检查已跟踪 diff 与未跟踪 `.mbti`、`moon test --target all`（debug 与 release）；另有独立作业：Python 辅助脚本单测、构建并运行示例（含 `init` 与 `--shell auto` fail-closed 烟测）、覆盖率门槛、Linux 真实 shell 比对（bash/dash/zsh/ksh/mksh/sh + Fish + pwsh 7 + split oracle）、macOS 真实 shell 比对（在同一个 arm64 check 作业内追加 bash/zsh/sh + 强制 pwsh 7 + split oracle，避免第二个 macOS job 争抢容量）、cmd.exe 验证（真实 cmd / Windows PowerShell 5.1 / pwsh 7 / Git Bash/MSYS + split oracle）、发布包归档烟测（版本一致性 + clean-tree + tag-at-head 检查 + `moon package` 后检查 zip 清单、解压运行测试与示例）；tag `v*` 也会触发 CI。macOS 门禁使用 `macos-15`（arm64；MoonBit 的 setup action 明确不支持 darwin x64，且 `macos-latest` 的 macOS 26 arm64 曾因容量队列失败），每个 job 有 `timeout-minutes` 上限。
+CI（[`.github/workflows/ci.yml`](https://github.com/sjq497/moonbit-shellwords/blob/main/.github/workflows/ci.yml)）在三个操作系统上跑 `moon check --deny-warn`、`moon fmt` + `moon info` 后检查已跟踪 diff 与未跟踪 `.mbti`、`moon test --target all`（debug 与 release）；另有独立作业：Python 辅助脚本单测、构建并运行示例（含 `init` 与 `--shell auto` fail-closed 烟测）、覆盖率门槛、Linux 真实 shell 比对（bash/dash/zsh/ksh/mksh/sh + Fish + pwsh 7 + split oracle）、macOS 真实 shell 比对（在同一个 arm64 check 作业内追加 bash/zsh/sh + 强制 pwsh 7 + split oracle，避免第二个 macOS job 争抢容量）、cmd.exe 验证（真实 cmd / Windows PowerShell 5.1 / pwsh 7 / Git Bash/MSYS + split oracle）、发布包归档烟测（版本一致性 + clean-tree + tag-at-head 检查 + `moon package` 后检查 zip 清单、解压运行测试与示例）；tag `v*` 也会触发 CI。macOS 门禁使用 `macos-15`（arm64；MoonBit 官方安装脚本不支持 darwin x64，且 `macos-latest` 的 macOS 26 arm64 曾因容量队列失败），每个 job 有 `timeout-minutes` 上限；`.mbti` 格式检查忽略仅由 MoonBit 工具链版本变化的 `// Generated` 头行（0.1.20261218 已改变该行），真实 API/格式差异仍会失败。
 
 ## 项目结构
 
@@ -405,7 +405,7 @@ moon test --target all
 moon run examples
 ```
 
-需要 MoonBit 工具链（本仓库在 `moon 0.1.20261207` / `moonc v1.0.0-rc2` 上验证；更早版本未做兼容矩阵测试）。CI 的 `setup-moonbit` 步骤使用上游 `latest` 通道并在日志打印 `moon version --all`；发布前请以本机实际版本与上述记录为准。
+需要 MoonBit 工具链（本仓库在 `moon 0.1.20261207` / `moonc v1.0.0-rc2` 上验证；更早版本未做兼容矩阵测试）。CI 的 `setup-moonbit` 步骤使用上游 `latest` 通道并在日志打印 `moon version --all`；`moon 0.1.20261218` 起 `.mbti` 头行从 `// Generated using moon info` 改为 `// Generated file`，因此 CI/pre-commit 的 diff 检查用 `git diff --ignore-matching-lines='^// Generated'` 忽略仅头行变化，真实 API/格式变化仍会失败。发布前请以本机实际版本与上述记录为准。
 
 > Windows 提示：MoonBit 的 native 后端在 Windows 上只支持 MSVC 工具链；若机器只安装了 MSYS2/MinGW 的 `gcc`（`moon` 的 `cc` 解析到 gcc），native 构建会报 `Currently only MSVC is supported on Windows`，此时请安装 Visual Studio Build Tools（MSVC）并让 `moon` 使用 MSVC，或改用 wasm / wasm-gc / js 后端。仓库路径包含非 ASCII 字符还可能额外触发 C 编译器路径编码问题，因此在本机跑 native 时建议同时使用纯 ASCII 路径。
 

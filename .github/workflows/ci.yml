@@ -52,7 +52,10 @@ jobs:
           set -euo pipefail
           moon fmt
           moon info
-          git diff --exit-code
+          # The header line of generated .mbti files changed between MoonBit
+          # toolchains (e.g. 0.1.20261218); ignore only hunks consisting of
+          # that comment while still failing on any real API/format change.
+          git diff --ignore-matching-lines='^// Generated' --exit-code
           if [ -n "$(git ls-files --others --exclude-standard -- '*.mbti')" ]; then
             echo "moon info created an untracked interface file" >&2
             exit 1

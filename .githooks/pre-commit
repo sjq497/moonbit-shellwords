@@ -12,7 +12,9 @@ if ! git diff --quiet -- .; then
 fi
 moon fmt
 moon info
-if ! git diff --quiet -- .; then
+# Ignore header-only changes in generated .mbti files (the header text changed
+# across MoonBit toolchains); real API or formatting changes still fail.
+if ! git diff --ignore-matching-lines='^// Generated' --quiet -- .; then
   echo "moon fmt/moon info changed files; stage the formatted result and retry" >&2
   exit 1
 fi
