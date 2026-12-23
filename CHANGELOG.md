@@ -97,7 +97,9 @@ All notable changes to this project are documented here. The format follows
   `pwsh`/`pwsh7` select PowerShell 7+.
 - CI macOS gates use the arm64 `macos-15` image instead of the capacity-constrained
   `macos-latest` (macOS 26 arm64); the step also pins the MoonBit-supported
-  arm64 platform because the setup action rejects darwin x64. All jobs have
+  arm64 platform because the setup action rejects darwin x64. macOS real-shell
+  verification runs inside the same single macOS check job (avoiding a second
+  arm64 job competing for the constrained runner pool). All jobs have
   `timeout-minutes`. Untracked `.mbti` detection uses `git ls-files --others`
   so paths with spaces/non-ASCII characters are not missed.
 - Verification scripts now use timeouts for external shell calls, pass

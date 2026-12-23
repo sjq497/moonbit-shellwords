@@ -70,6 +70,21 @@ jobs:
       - name: moon test CLI package --release
         run: moon test cmd/main --target all --release
 
+      # Keep real-shell verification inside the single macOS arm64 job rather
+      # than adding a second macOS job that competes for the same constrained
+      # hosted-runner pool.
+      - name: macOS / compare quoting across bash/zsh/sh
+        if: runner.os == 'macOS'
+        run: python3 scripts/verify_posix_shells.py --require bash,zsh,sh
+
+      - name: macOS / compare splitting across bash/zsh/sh
+        if: runner.os == 'macOS'
+        run: python3 scripts/verify_split.py --require bash,zsh,sh
+
+      - name: macOS / verify command rendering with macOS shells
+        if: runner.os == 'macOS'
+        run: python3 scripts/verify_render_argv.py --require-posix --require-pwsh --allow-skip
+
   example:
     name: build and run the example
     runs-on: ubuntu-latest
@@ -170,27 +185,6 @@ jobs:
 
       - name: generated table must still build
         run: moon test --target wasm
-
-  macos-shell-verification:
-    name: verify quoting against real shells (macOS)
-    runs-on: macos-15
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-
-      - name: Install MoonBit toolchain
-        uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
-        with:
-          version: latest
-
-      - name: compare quoting across macOS bash/zsh/sh
-        run: python3 scripts/verify_posix_shells.py --require bash,zsh,sh
-
-      - name: compare splitting across macOS bash/zsh/sh
-        run: python3 scripts/verify_split.py --require bash,zsh,sh
-
-      - name: verify command rendering with macOS shells
-        run: python3 scripts/verify_render_argv.py --require-posix --require-pwsh --allow-skip
 
   cmd-verification:
     name: verify cmd.exe and PowerShell 5.1/7+ quoting
