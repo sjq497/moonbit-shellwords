@@ -98,7 +98,7 @@ All notable changes to this project are documented here. The format follows
 - CI macOS gates use the arm64 `macos-15` image instead of the capacity-constrained
   `macos-latest` (macOS 26 arm64); MoonBit only ships darwin arm64, not darwin
   x64. The format/interface diff check now uses
-  `git diff --ignore-matching-lines='^// Generated'` so the `.mbti` header
+  `git diff --ignore-matching-lines='Generated .*EDIT IT'` so the `.mbti` header
   change in MoonBit 0.1.20261218 (`// Generated using moon info` ->
   `// Generated file`) is tolerated while real API/format changes still fail;
   the pre-commit hook uses the same rule. macOS real-shell verification runs

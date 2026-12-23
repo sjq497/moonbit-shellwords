@@ -405,7 +405,7 @@ moon test --target all
 moon run examples
 ```
 
-需要 MoonBit 工具链（本仓库在 `moon 0.1.20261207` / `moonc v1.0.0-rc2` 上验证；更早版本未做兼容矩阵测试）。CI 的 `setup-moonbit` 步骤使用上游 `latest` 通道并在日志打印 `moon version --all`；`moon 0.1.20261218` 起 `.mbti` 头行从 `// Generated using moon info` 改为 `// Generated file`，因此 CI/pre-commit 的 diff 检查用 `git diff --ignore-matching-lines='^// Generated'` 忽略仅头行变化，真实 API/格式变化仍会失败。发布前请以本机实际版本与上述记录为准。
+需要 MoonBit 工具链（本仓库在 `moon 0.1.20261207` / `moonc v1.0.0-rc2` 上验证；更早版本未做兼容矩阵测试）。CI 的 `setup-moonbit` 步骤使用上游 `latest` 通道并在日志打印 `moon version --all`；`moon 0.1.20261218` 起 `.mbti` 头行从 `// Generated using moon info` 改为 `// Generated file`，因此 CI/pre-commit 的 diff 检查用 `git diff --ignore-matching-lines='Generated .*EDIT IT'` 忽略仅头行变化，真实 API/格式变化仍会失败。发布前请以本机实际版本与上述记录为准。
 
 > Windows 提示：MoonBit 的 native 后端在 Windows 上只支持 MSVC 工具链；若机器只安装了 MSYS2/MinGW 的 `gcc`（`moon` 的 `cc` 解析到 gcc），native 构建会报 `Currently only MSVC is supported on Windows`，此时请安装 Visual Studio Build Tools（MSVC）并让 `moon` 使用 MSVC，或改用 wasm / wasm-gc / js 后端。仓库路径包含非 ASCII 字符还可能额外触发 C 编译器路径编码问题，因此在本机跑 native 时建议同时使用纯 ASCII 路径。
 
