@@ -342,7 +342,7 @@ moon coverage analyze -p sjq497/shellwords
 
 当前：**模块共 108 个测试全部通过（库包 85 个 + CLI 包 23 个；根目录 `moon test` 的 108 已包含 CLI 包）**，核心包 `sjq497/shellwords` **行覆盖 100%**（`cmd/main` 与 `examples` 属于可执行包，未计入覆盖率门槛）。
 
-CI（[`.github/workflows/ci.yml`](https://github.com/sjq497/moonbit-shellwords/blob/main/.github/workflows/ci.yml)）在三个操作系统上跑 `moon check --deny-warn`、`moon fmt` + `moon info` 后检查已跟踪 diff 与未跟踪 `.mbti`、`moon test --target all`（debug 与 release）；另有独立作业：Python 辅助脚本单测、构建并运行示例（含 `init` 与 `--shell auto` fail-closed 烟测）、覆盖率门槛、Linux 真实 shell 比对（bash/dash/zsh/ksh/mksh/sh + Fish + pwsh 7 + split oracle）、macOS 真实 shell 比对（bash/zsh/sh + 强制 pwsh 7 + split oracle）、cmd.exe 验证（真实 cmd / Windows PowerShell 5.1 / pwsh 7 / Git Bash/MSYS + split oracle）、发布包归档烟测（版本一致性 + clean-tree + tag-at-head 检查 + `moon package` 后检查 zip 清单、解压运行测试与示例）；tag `v*` 也会触发 CI。macOS 门禁使用 `macos-15-intel`（避免当前 `macos-latest` arm64 容量导致的未分配取消），每个 job 有 `timeout-minutes` 上限。
+CI（[`.github/workflows/ci.yml`](https://github.com/sjq497/moonbit-shellwords/blob/main/.github/workflows/ci.yml)）在三个操作系统上跑 `moon check --deny-warn`、`moon fmt` + `moon info` 后检查已跟踪 diff 与未跟踪 `.mbti`、`moon test --target all`（debug 与 release）；另有独立作业：Python 辅助脚本单测、构建并运行示例（含 `init` 与 `--shell auto` fail-closed 烟测）、覆盖率门槛、Linux 真实 shell 比对（bash/dash/zsh/ksh/mksh/sh + Fish + pwsh 7 + split oracle）、macOS 真实 shell 比对（bash/zsh/sh + 强制 pwsh 7 + split oracle）、cmd.exe 验证（真实 cmd / Windows PowerShell 5.1 / pwsh 7 / Git Bash/MSYS + split oracle）、发布包归档烟测（版本一致性 + clean-tree + tag-at-head 检查 + `moon package` 后检查 zip 清单、解压运行测试与示例）；tag `v*` 也会触发 CI。macOS 门禁使用 `macos-15`（arm64；MoonBit 的 setup action 明确不支持 darwin x64，且 `macos-latest` 的 macOS 26 arm64 曾因容量队列失败），每个 job 有 `timeout-minutes` 上限。
 
 ## 项目结构
 
@@ -414,7 +414,7 @@ moon run examples
 1. 同步更新 `moon.mod` 的 `version`/元数据、README 的安装版本与 `CHANGELOG.md` 对应条目。
 2. 运行完整检查：`moon fmt`、`moon info`、`moon check --deny-warn`、各后端 `moon test`、覆盖率门槛、`python -m unittest discover -s scripts -p "test_*.py"` 与 `scripts/verify_*.py` 真 shell 对拍。
 3. 确认 `moon whoami` 为发布账号；提交全部改动，在发布提交上创建附注 tag（`git tag -a vX.Y.Z -m "shellwords X.Y.Z"`），并运行 `python scripts/check_release.py --tag vX.Y.Z --require-tag-at-head --require-clean`。`moon package`/`moon publish` 会收录未跟踪且未被 `.gitignore` 忽略的文件，因此必须从干净 checkout 发布。
-4. 推送 `main` 与 tag：`git push origin main vX.Y.Z`；等待 tag 触发的 CI（含 macOS Intel 门禁与 package 作业的 `--require-tag-at-head` 检查）全绿。
+4. 推送 `main` 与 tag：`git push origin main vX.Y.Z`；等待 tag 触发的 CI（含 macOS arm64 门禁与 package 作业的 `--require-tag-at-head` 检查）全绿。
 5. 在干净 checkout 上先运行 `moon publish --dry-run` 验证打包与解压检查，再执行 `moon publish` 发布到 mooncakes（版本一经发布不可覆盖，必须先递增版本号）；发布后核对 mooncakes 版本与 GitHub tag/Release 对应。
 
 ## 许可证

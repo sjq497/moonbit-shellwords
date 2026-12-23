@@ -95,10 +95,11 @@ All notable changes to this project are documented here. The format follows
   `powershell`/`ps`/`ps1` is the family alias, while
   `powershell.exe`/`powershell5` select the Windows PowerShell 5.1 profile and
   `pwsh`/`pwsh7` select PowerShell 7+.
-- CI macOS gates use `macos-15-intel` instead of the capacity-constrained
-  `macos-latest` arm64 image; all jobs have `timeout-minutes`. Untracked
-  `.mbti` detection uses `git ls-files --others` so paths with spaces/non-ASCII
-  characters are not missed.
+- CI macOS gates use the arm64 `macos-15` image instead of the capacity-constrained
+  `macos-latest` (macOS 26 arm64); the step also pins the MoonBit-supported
+  arm64 platform because the setup action rejects darwin x64. All jobs have
+  `timeout-minutes`. Untracked `.mbti` detection uses `git ls-files --others`
+  so paths with spaces/non-ASCII characters are not missed.
 - Verification scripts now use timeouts for external shell calls, pass
   `MSYS2_ARG_CONV_EXCL=*` to MSYS shells, clean `PSModulePath` for PowerShell,
   honor an invalid `SHELLWORDS_FISH` override as a hard failure, and run
