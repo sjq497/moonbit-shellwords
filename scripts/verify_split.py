@@ -198,6 +198,18 @@ def run_shell_oracle(shell: str, shells: list[str], cases: list[tuple[int, str]]
     return errors
 
 
+def oracle_case_selection(
+    cases: list[tuple[str, list[str], bool, bool]],
+) -> tuple[list[tuple[int, str]], int]:
+    """Return the runnable shell-oracle cases and the count left CLI-only."""
+    selected = [
+        (index, input_text)
+        for index, (input_text, _expected, _comments, oracle_safe) in enumerate(cases)
+        if oracle_safe
+    ]
+    return selected, len(cases) - len(selected)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Verify POSIX splitting against real shells.")
     parser.add_argument(
@@ -260,11 +272,12 @@ def main(argv: list[str] | None = None) -> int:
         print("SKIP [shell split oracle] no POSIX shells found")
         return 1 if failures else 0
 
-    oracle_cases = [
-        (index, input_text)
-        for index, (input_text, _expected, _comments, oracle_safe) in enumerate(SPLIT_CASES)
-        if oracle_safe
-    ]
+    oracle_cases, oracle_skipped = oracle_case_selection(SPLIT_CASES)
+    if oracle_skipped:
+        print(
+            f"split oracle: {len(oracle_cases)} of {len(SPLIT_CASES)} cases run in shells; "
+            f"{oracle_skipped} oracle-unsafe case(s) stay CLI-only (see docstring)"
+        )
     for shell in shells:
         errors = run_shell_oracle(shell, shells, oracle_cases)
         if errors:
@@ -275,7 +288,11 @@ def main(argv: list[str] | None = None) -> int:
             if len(errors) > 10:
                 print(f"  ... and {len(errors) - 10} more")
         else:
-            print(f"OK   [shell split oracle via {shell}] {len(oracle_cases)} cases")
+            skipped_note = f" ({oracle_skipped} skipped)" if oracle_skipped else ""
+            print(
+                f"OK   [shell split oracle via {shell}] "
+                f"{len(oracle_cases)} cases{skipped_note}"
+            )
 
     print(f"split verification: {failures} failure(s)")
     return 1 if failures else 0

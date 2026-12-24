@@ -56,9 +56,13 @@ test "cli: options stop at the first positional" {
 }
 
 ///|
-test "cli: --shell needs a known value" {
+test "cli: --shell needs a value and defers selector validation" {
   assert_eq(parse_error(["--shell"]), "--shell needs a value")
-  assert_eq(parse_error(["--shell", "nu"]), "unknown shell: nu")
+  // `parse_flags` only checks that a non-empty selector was supplied; whether
+  // the selector names a shell is decided by target resolution after
+  // `validate_flags`, so `split --shell nu` can report the flag error.
+  let parsed = parse_flags(["--shell", "nu"]).unwrap()
+  assert_eq(parsed.flags.shell, Some("nu"))
 }
 
 ///|
@@ -349,6 +353,8 @@ test "cli: options are validated per subcommand" {
     flag_error("join", quote_batch_all),
     "--batch and --all cannot be combined",
   )
+  // Unknown subcommands are rejected by `run_text` before flag validation.
+  assert_eq(flag_error("nonsense", default_flags()), "<ok>")
 }
 
 ///|
@@ -469,6 +475,12 @@ test "cli: json helpers quote, escape and nest" {
     json_object([("posix", json_string("x")), ("cmd", json_string("y"))]),
     "{\"posix\": \"x\", \"cmd\": \"y\"}",
   )
+  // Control characters outside the short escapes are emitted as \u00XX.
+  assert_eq(json_escape("a\rb"), "a\\rb")
+  assert_eq(json_escape("a\u{1}b\u{1f}c"), "a\\u0001b\\u001fc")
+  assert_eq(json_escape("q\"b\\c"), "q\\\"b\\\\c")
+  assert_eq(hex_pair(0), "00")
+  assert_eq(hex_pair(0x1f), "1f")
 }
 
 ///|
@@ -502,10 +514,17 @@ test "cli: --shell=NAME and --redirect=PATH forms" {
   assert_eq(parse_error(["--shell", ""]), "--shell needs a value")
   assert_eq(parse_error(["--shell", "   "]), "--shell needs a value")
   assert_eq(parse_error(["--shell=   "]), "--shell needs a value")
-  assert_eq(parse_error(["--shell", " nu "]), "unknown shell: nu")
-  assert_eq(parse_error(["--shell= nu "]), "unknown shell: nu")
+  assert_eq(parse_flags(["--shell", " nu "]).unwrap().flags.shell, Some("nu"))
+  assert_eq(parse_flags(["--shell= nu "]).unwrap().flags.shell, Some("nu"))
   assert_eq(parse_error(["--redirect="]), "--redirect needs a non-empty path")
-  assert_eq(parse_error(["--shell", "--json"]), "--shell needs a value")
+  assert_eq(
+    parse_error(["--redirect", ""]),
+    "--redirect needs a non-empty path",
+  )
+  assert_eq(
+    parse_error(["--shell", "--json"]),
+    "--shell needs a value (use --shell=NAME for a selector starting with `-`)",
+  )
   assert_eq(
     parse_error(["--redirect", "--native", "prog"]),
     "--redirect needs a path (use --redirect=PATH for a path starting with `-`)",
@@ -516,16 +535,24 @@ test "cli: --shell=NAME and --redirect=PATH forms" {
   )
   let auto = parse_flags(["--shell", "auto", "x"]).unwrap()
   assert_eq(auto.flags.shell, Some("auto"))
-  // Full paths and `.exe` names only accept unambiguous shell executable names.
-  assert_eq(
-    parse_error(["--shell", "/usr/bin/ps", "x"]),
-    "unknown shell: /usr/bin/ps",
-  )
-  assert_eq(parse_error(["--shell", "ps.exe", "x"]), "unknown shell: ps.exe")
-  assert_eq(parse_error(["--shell", "win.exe", "x"]), "unknown shell: win.exe")
-  assert_eq(parse_error(["--shell", "ps7.exe", "x"]), "unknown shell: ps7.exe")
+  // Full paths and `.exe` names only accept unambiguous shell executable names;
+  // the selector is classified by target resolution, which reports the registry.
+  let env = test_env([])
+  for token in ["/usr/bin/ps", "ps.exe", "win.exe", "ps7.exe"] {
+    let expected_unknown = "unknown shell: \{token} (expected posix, sh, bash, dash, zsh, ksh, mksh, fish, git-bash, msys2, cmd, powershell5, pwsh7, powershell, auto)"
+    match resolve_selector_text(token, env) {
+      Err(message) =>
+        assert_eq(message, expected_unknown, msg="ambiguous path: " + token)
+      Ok(_) =>
+        assert_true(false, msg="ambiguous path must not resolve: " + token)
+    }
+  }
   let pwsh_path = parse_flags(["--shell", "/usr/bin/pwsh", "x"]).unwrap()
   assert_eq(pwsh_path.flags.shell, Some("/usr/bin/pwsh"))
+  assert_eq(
+    resolve_selector_text("/usr/bin/pwsh", env).unwrap().name(),
+    "pwsh7",
+  )
 }
 
 ///|
@@ -639,6 +666,7 @@ test "cli: JSON output paths" {
 
   // `quote` is held to the same safety boundary as join/render: cmd CR/LF and
   // NUL would break the generated line when pasted into a .cmd file or argv.
+  // Diagnostics carry the same `(target: ...)` suffix as join/render.
   let quote_cmd_newline = run_text(
     ["quote", "--shell", "cmd", "x\necho PWNED"],
     env,
@@ -649,14 +677,38 @@ test "cli: JSON output paths" {
       "shellwords: CR/LF is not representable in a cmd.exe command line",
     ),
   )
+  assert_eq(
+    quote_cmd_newline.stderr,
+    "shellwords: CR/LF is not representable in a cmd.exe command line (target: cmd)",
+  )
   let quote_cmd_cr = run_text(["quote", "--shell", "cmd", "x\recho"], env)
   assert_eq(quote_cmd_cr.exit_code, 1)
   let quote_all_newline = run_text(["quote", "--all", "x\necho PWNED"], env)
   assert_eq(quote_all_newline.exit_code, 1)
+  assert_eq(
+    quote_all_newline.stderr,
+    "shellwords: CR/LF is not representable in a cmd.exe command line (target: cmd)",
+  )
   let quote_nul = run_text(["quote", "--shell", "posix", "a\u{0}b"], env)
   assert_eq(quote_nul.exit_code, 1)
   assert_true(
     quote_nul.stderr.has_prefix("shellwords: NUL is not representable"),
+  )
+  assert_eq(
+    quote_nul.stderr,
+    "shellwords: NUL is not representable in an OS command line (target: posix)",
+  )
+  let quote_all_nul = run_text(["quote", "--all", "a\u{0}b"], env)
+  assert_eq(quote_all_nul.exit_code, 1)
+  assert_eq(
+    quote_all_nul.stderr,
+    "shellwords: NUL is not representable in an OS command line (target: posix)",
+  )
+  let quote_zsh_nul = run_text(["quote", "--shell", "zsh", "a\u{0}b"], env)
+  assert_eq(quote_zsh_nul.exit_code, 1)
+  assert_eq(
+    quote_zsh_nul.stderr,
+    "shellwords: NUL is not representable in an OS command line (target: zsh)",
   )
   let quote_posix_newline = run_text(["quote", "--shell", "posix", "a\nb"], env)
   assert_eq(quote_posix_newline.exit_code, 0)
@@ -678,8 +730,19 @@ test "cli: JSON output paths" {
   // Ctrl-Z input through the checked batch path.
   assert_eq(quote_cmd_ctrlz.stderr.contains("use render --batch"), false)
   assert_true(quote_cmd_ctrlz.stderr.contains("direct CreateProcess API"))
+  assert_eq(
+    quote_cmd_ctrlz.stderr,
+    "shellwords: U+001A is not representable in a batch file; for literal Ctrl-Z use the direct CreateProcess API instead of a shell fragment (target: cmd)",
+  )
   let quote_all_ctrlz = run_text(["quote", "--all", "x\u{1a}echo PWNED"], env)
   assert_eq(quote_all_ctrlz.exit_code, 1)
+  assert_eq(quote_all_ctrlz.stderr, quote_cmd_ctrlz.stderr)
+  let quote_cmd_batch_ctrlz = run_text(
+    ["quote", "--shell", "cmd", "--batch", "x\u{1a}echo PWNED"],
+    env,
+  )
+  assert_eq(quote_cmd_batch_ctrlz.exit_code, 1)
+  assert_eq(quote_cmd_batch_ctrlz.stderr, quote_cmd_ctrlz.stderr)
   let quote_posix_ctrlz = run_text(
     ["quote", "--shell", "posix", "x\u{1a}echo"],
     env,
@@ -694,6 +757,10 @@ test "cli: JSON output paths" {
   // line/command separator; the CLI therefore rejects it for any cmd render.
   assert_eq(render_cmd_ctrlz.exit_code, 1)
   assert_true(render_cmd_ctrlz.stderr.has_prefix("shellwords: U+001A"))
+  assert_eq(
+    render_cmd_ctrlz.stderr,
+    "shellwords: \{cmd_ctrl_z_message} (target: cmd)",
+  )
   let render_batch_ctrlz = run_text(
     ["render", "--shell", "cmd", "--batch", "--", "echo", "x\u{1a}echo PWNED"],
     env,
@@ -726,6 +793,18 @@ test "cli: missing shell, unknown shell and mode conflicts" {
   let unknown = run_text(["quote", "--shell", "nu", "x"], env)
   assert_eq(unknown.exit_code, 1)
   assert_true(unknown.stderr.has_prefix("shellwords: unknown shell: nu"))
+  assert_eq(
+    unknown.stderr,
+    "shellwords: unknown shell: nu (expected posix, sh, bash, dash, zsh, ksh, mksh, fish, git-bash, msys2, cmd, powershell5, pwsh7, powershell, auto)",
+  )
+  // A selector value is only checked after `validate_flags`, so an option that
+  // split does not accept at all is reported as such instead of "unknown shell".
+  let split_shell = run_text(["split", "--shell", "nu", "echo x"], env)
+  assert_eq(split_shell.exit_code, 1)
+  assert_eq(split_shell.stderr, "shellwords: --shell is not valid for split")
+  let quote_empty_shell = run_text(["quote", "--shell", "   ", "x"], env)
+  assert_eq(quote_empty_shell.exit_code, 1)
+  assert_eq(quote_empty_shell.stderr, "shellwords: --shell needs a value")
 
   let native_posix = run_text(
     ["render", "--shell", "posix", "--native", "prog"],
@@ -951,6 +1030,38 @@ test "cli: env snapshot keeps platform case rules" {
   let empty = EnvSnapshot::from_map(Map([]))
   assert_eq(empty.get("SHELLWORDS_SHELL"), None)
   assert_eq(empty.get_trimmed_nonempty("SHELLWORDS_SHELL"), None)
+  // Windows marker detection folds key case and uses the same marker set as
+  // the live `windows_environment_hint` probe.
+  for
+    key in [
+      "SystemRoot", "SYSTEMROOT", "systemroot", "ComSpec", "windir", "PATHEXT",
+    ] {
+    let inferred = EnvSnapshot::from_map(Map([(key, "x")]))
+    assert_eq(inferred.windows, true, msg="marker key: " + key)
+  }
+  let os_wins = EnvSnapshot::from_map(
+    Map([("OS", "Linux"), ("SystemRoot", "C:\\Windows")]),
+  )
+  assert_eq(os_wins.windows, false)
+  let explicit = EnvSnapshot::from_map(Map([("OS", "Linux")]), windows=false)
+  assert_eq(explicit.windows, false)
+}
+
+///|
+test "cli: selector resolution rejects empty selectors and unknown subcommands" {
+  let env = test_env([])
+  match resolve_selector_text("   ", env) {
+    Err(message) => assert_eq(message, "empty shell selector")
+    Ok(_) => assert_true(false, msg="blank selector must not resolve")
+  }
+  match resolve_command_target("nope\nINJECT", default_flags(), env) {
+    Err(message) => assert_eq(message, "unknown subcommand: nope\\nINJECT")
+    Ok(_) => assert_true(false, msg="unknown subcommand must not resolve")
+  }
+  match resolve_command_target("split", default_flags(), env) {
+    Ok(None) => ()
+    _ => assert_true(false, msg="split never needs a target")
+  }
 }
 
 ///|
@@ -1201,4 +1312,125 @@ test "cli: cmd program position quotes labels and rem-prefixed names" {
     env,
   )
   assert_eq(plain.stdout, "python -c \"print(1)\"")
+}
+
+///|
+test "cli: --all text output, --comments split and family batch targets" {
+  let env = test_env([])
+  let commented = run_text(["split", "--comments", "# lead\necho a b"], env)
+  assert_eq(commented.exit_code, 0)
+  assert_eq(commented.stdout, "echo\na\nb")
+  let quote_all_text = run_text(["quote", "--all", "a b"], env)
+  assert_eq(quote_all_text.exit_code, 0)
+  assert_eq(
+    quote_all_text.stdout,
+    "posix: 'a b'\ncmd: \"a b\"\npowershell: 'a b'\nfish: 'a b'",
+  )
+  let join_all_text = run_text(["join", "--all", "--", "echo", "a b"], env)
+  assert_eq(join_all_text.exit_code, 0)
+  assert_eq(
+    join_all_text.stdout,
+    "posix: echo 'a b'\ncmd: echo \"a b\"\npowershell: & 'echo' 'a b'\nfish: echo 'a b'",
+  )
+  let join_all_json = run_text(
+    ["join", "--all", "--json", "--", "echo", "a b"],
+    env,
+  )
+  assert_eq(join_all_json.exit_code, 0)
+  assert_eq(
+    join_all_json.stdout,
+    "{\"posix\": \"echo 'a b'\", \"cmd\": \"echo \\\"a b\\\"\", \"powershell\": \"& 'echo' 'a b'\", \"fish\": \"echo 'a b'\"}",
+  )
+  // The JSON loop reports the failing column through the same diagnostic.
+  let join_all_json_newline = run_text(
+    ["join", "--all", "--json", "--", "echo", "a\nb"],
+    env,
+  )
+  assert_eq(join_all_json_newline.exit_code, 1)
+  assert_eq(
+    join_all_json_newline.stderr,
+    "shellwords: CR/LF is not representable in a cmd.exe command line (target: cmd)",
+  )
+  // A family-only target (no concrete profile) still exposes family batch
+  // capability: `win` resolves to the cmd family.
+  let win_batch_quote = run_text(
+    ["quote", "--shell", "win", "--batch", "a b"],
+    env,
+  )
+  assert_eq(win_batch_quote.exit_code, 0)
+  assert_eq(win_batch_quote.stdout, "\"a b\"")
+  let win_batch_join = run_text(
+    ["join", "--shell", "win", "--batch", "--", "echo", "a b"],
+    env,
+  )
+  assert_eq(win_batch_join.exit_code, 0)
+  assert_eq(win_batch_join.stdout, "echo \"a b\"")
+  // A batch target rejects CR/LF through the checked batch renderer.
+  let batch_newline = run_text(
+    ["join", "--shell", "cmd", "--batch", "--", "echo", "a\nb"],
+    env,
+  )
+  assert_eq(batch_newline.exit_code, 1)
+  assert_eq(
+    batch_newline.stderr,
+    "shellwords: CR/LF is not representable in a cmd.exe command line (target: cmd)",
+  )
+  // Family-only target with redirection takes the `try_render_mode` path.
+  let posix_redirect = run_text(
+    ["render", "--shell", "posix", "--redirect", "out.txt", "echo", "hi"],
+    env,
+  )
+  assert_eq(posix_redirect.exit_code, 0)
+  assert_eq(posix_redirect.stdout, "echo hi > out.txt")
+  // The CLI rejects U+001A in a cmd redirect path as well as in values.
+  let ctrlz_redirect = run_text(
+    ["render", "--shell", "cmd", "--redirect", "a\u{1a}b", "prog"],
+    env,
+  )
+  assert_eq(ctrlz_redirect.exit_code, 1)
+  assert_eq(
+    ctrlz_redirect.stderr,
+    "shellwords: \{cmd_ctrl_z_message} (target: cmd)",
+  )
+}
+
+///|
+test "cli: defensive dispatch branches stay safe" {
+  let env = test_env([])
+  match quote_output(["x"], None, false, false, false) {
+    Ok(output) => assert_eq(output, "")
+    Err(_) => assert_true(false, msg="quote without a target must stay empty")
+  }
+  match join_output(["x"], None, false, false, false) {
+    Ok(output) => assert_eq(output, "")
+    Err(_) => assert_true(false, msg="join without a target must stay empty")
+  }
+  let render_none = dispatch_result(
+    "render",
+    default_flags(),
+    ["prog"],
+    None,
+    env,
+  )
+  assert_eq(render_none.exit_code, 1)
+  assert_eq(
+    render_none.stderr,
+    "shellwords: render needs a resolved shell target",
+  )
+  let init_none = dispatch_result("init", default_flags(), [], None, env)
+  assert_eq(init_none.exit_code, 1)
+  assert_eq(init_none.stderr, "shellwords: init needs a resolved shell target")
+  let dispatch_unknown = dispatch_result(
+    "nope\nX",
+    default_flags(),
+    [],
+    None,
+    env,
+  )
+  assert_eq(dispatch_unknown.exit_code, 1)
+  assert_eq(dispatch_unknown.stderr, "shellwords: unknown subcommand: nope\\nX")
+  match validate_positionals("nope\nX", []) {
+    Err(message) => assert_eq(message, "unknown subcommand: nope\\nX")
+    Ok(_) => assert_true(false, msg="unknown subcommand must be rejected")
+  }
 }

@@ -161,10 +161,15 @@ fn quote_output(
   batch : Bool,
 ) -> Result[String, String] {
   if show_all {
+    // Validate every column with the same per-family rules `join --all` uses,
+    // so the diagnostic names the family that actually cannot represent the
+    // value (`cmd` for CR/LF and U+001A, the first column for NUL).
     for value in values {
-      match quote_unsupported_reason(value, Some(@lib.Shell::Cmd)) {
-        Some(message) => return Err(message)
-        None => ()
+      for current in @lib.all_shells() {
+        match quote_unsupported_reason(value, Some(current)) {
+          Some(message) => return Err("\{message} (target: \{current.name()})")
+          None => ()
+        }
       }
     }
     if json {
@@ -200,7 +205,7 @@ fn quote_output(
     }
     for value in values {
       match quote_unsupported_reason(value, check_shell) {
-        Some(message) => return Err(message)
+        Some(message) => return Err("\{message} (target: \{chosen.name()})")
         None => ()
       }
     }
@@ -322,13 +327,13 @@ fn render_output(
     // into a .bat/.cmd file, where U+001A is a line/command separator.
     for value in values {
       if contains_cmd_ctrl_z(value) {
-        return Err(cmd_ctrl_z_message)
+        return Err("\{cmd_ctrl_z_message} (target: \{target.name()})")
       }
     }
     match redirect {
       Some(path) =>
         if contains_cmd_ctrl_z(path) {
-          return Err(cmd_ctrl_z_message)
+          return Err("\{cmd_ctrl_z_message} (target: \{target.name()})")
         }
       None => ()
     }

@@ -15,6 +15,7 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import check_release  # noqa: E402
+import verify_cmd_argv  # noqa: E402
 from shell_oracle_env import (  # noqa: E402
     clean_powershell_env,
     clean_shell_env,
@@ -65,6 +66,82 @@ class OracleEnvTests(unittest.TestCase):
         cleaned = clean_powershell_env(original)
         self.assertEqual(cleaned, {"PATH": "/usr/bin", "KEEP_ME": "value"})
         self.assertIn("PSModulePath", original)
+
+
+class CleanupTempsTests(unittest.TestCase):
+    def test_cleanup_temps_removes_script_and_redirect_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            script = os.path.join(temp, "dump.py")
+            redirect = os.path.join(temp, "redirects")
+            os.makedirs(redirect)
+            with open(script, "w", encoding="utf-8") as handle:
+                handle.write("print('x')\n")
+            verify_cmd_argv.cleanup_temps(script, redirect)
+            self.assertFalse(os.path.exists(script))
+            self.assertFalse(os.path.exists(redirect))
+
+    def test_cleanup_temps_tolerates_missing_paths(self) -> None:
+        verify_cmd_argv.cleanup_temps(None, None)
+        with tempfile.TemporaryDirectory() as temp:
+            missing = os.path.join(temp, "does-not-exist")
+            verify_cmd_argv.cleanup_temps(missing, missing)
+            self.assertTrue(os.path.isdir(temp))
+
+
+class OracleSelectionTests(unittest.TestCase):
+    def test_oracle_case_selection_reports_skipped_cases(self) -> None:
+        import verify_split
+
+        cases = [
+            ("a", ["a"], False, True),
+            ("# note", [], False, False),
+            ("b", ["b"], True, True),
+        ]
+        selected, skipped = verify_split.oracle_case_selection(cases)
+        self.assertEqual(selected, [(0, "a"), (2, "b")])
+        self.assertEqual(skipped, 1)
+        real_selected, real_skipped = verify_split.oracle_case_selection(
+            verify_split.SPLIT_CASES
+        )
+        self.assertEqual(
+            real_skipped, len(verify_split.SPLIT_CASES) - len(real_selected)
+        )
+        self.assertGreater(real_skipped, 0)
+
+
+class VerifyRenderEarlyReturnTests(unittest.TestCase):
+    def test_require_posix_failure_happens_before_temp_setup(self) -> None:
+        import verify_render_argv as render
+
+        original_shells = render.candidate_shells
+        original_powershells = render.powershell_executables
+        original_mkdtemp = render.tempfile.mkdtemp
+        created: list[str] = []
+
+        def no_shells():
+            return []
+
+        def no_powershells():
+            return []
+
+        def record_mkdtemp(*args, **kwargs):
+            created.append("mkdtemp")
+            return original_mkdtemp(*args, **kwargs)
+
+        render.candidate_shells = no_shells
+        render.powershell_executables = no_powershells
+        render.tempfile.mkdtemp = record_mkdtemp
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(
+                io.StringIO()
+            ):
+                code = render.main(["--require-posix"])
+        finally:
+            render.candidate_shells = original_shells
+            render.powershell_executables = original_powershells
+            render.tempfile.mkdtemp = original_mkdtemp
+        self.assertEqual(code, 1)
+        self.assertEqual(created, [])
 
 
 class CheckReleaseTests(unittest.TestCase):

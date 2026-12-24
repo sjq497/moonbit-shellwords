@@ -339,8 +339,8 @@ def main(argv: list[str] | None = None) -> int:
         except (AttributeError, ValueError):
             pass
 
-    work = tempfile.mkdtemp(prefix="shellwords-render-")
-    dump = write_dump(work)
+    # Temporary artifacts are created only after every early-return dependency
+    # check below, so a `--require-*` failure cannot leak a temp directory.
     values = safe_values()
     # Language-level PowerShell quoting has no native-marshaling restrictions:
     # newlines, `%`, `--%` and every other non-NUL corpus value must bind as a
@@ -404,7 +404,11 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(f"OK   [{label}]")
 
+    work = tempfile.mkdtemp(prefix="shellwords-render-")
     try:
+        # The dump script is written inside the guarded block so a setup
+        # failure still removes the temp directory.
+        dump = write_dump(work)
         # 1. Command::render(Posix) across every available POSIX shell.
         if posix_shells:
             # POSIX renderer must carry `%`, `--%` and newline values too:

@@ -205,6 +205,6 @@ fn resolve_command_target(
       }
       Ok(Some(target))
     }
-    _ => Err("unknown subcommand: " + command)
+    _ => Err("unknown subcommand: " + json_escape(command))
   }
 }

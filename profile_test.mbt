@@ -98,7 +98,20 @@ test "profile: single alias registry keeps both parsers in sync" {
     @shellwords.ShellProfile::parse("pwsh 7"),
     Some(@shellwords.ShellProfile::Pwsh7),
   )
-  // Unambiguous executable names continue to work in path/`.exe` form.
+  // PowerShell 7 preview installs ship `pwsh-preview.exe`.
+  assert_eq(
+    @shellwords.ShellProfile::parse("pwsh-preview"),
+    Some(@shellwords.ShellProfile::Pwsh7),
+  )
+  assert_eq(
+    @shellwords.ShellProfile::parse(
+      "C:\\Program Files\\PowerShell\\7-preview\\pwsh-preview.exe",
+    ),
+    Some(@shellwords.ShellProfile::Pwsh7),
+  )
+  // Executable paths resolve by basename: Git Bash / MSYS2 installs point at
+  // the same `bash.exe`/`zsh.exe`; declare the host profile explicitly with
+  // `git-bash`/`msys2` when host-specific metadata matters.
   let executable_paths : Array[(String, @shellwords.ShellProfile)] = [
     ("C:\\Program Files\\Git\\bin\\bash.exe", @shellwords.ShellProfile::Bash),
     ("C:\\Program Files\\Git\\usr\\bin\\zsh.exe", @shellwords.ShellProfile::Zsh),

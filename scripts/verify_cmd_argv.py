@@ -116,6 +116,17 @@ def cmd_roundtrip(
         return None
 
 
+def cleanup_temps(script: str | None, directory: str | None) -> None:
+    """Remove verification artifacts without masking an earlier failure."""
+    if script is not None:
+        try:
+            os.unlink(script)
+        except OSError:
+            pass
+    if directory is not None:
+        shutil.rmtree(directory, ignore_errors=True)
+
+
 def main() -> int:
     if os.name != "nt":
         print("skipped: cmd.exe is only available on Windows")
@@ -132,12 +143,16 @@ def main() -> int:
             cases.append(value)
     quoted = quote_cmd_lexical(cases)
     sentinel_quoted = quote_cmd_lexical(SENTINELS)
-    dump_script = write_dump_script()
-    redirect_dir = tempfile.mkdtemp(prefix="shellwords-cmd-redirect-")
     failures = 0
     skipped = 0
     stale = 0
+    dump_script: str | None = None
+    redirect_dir: str | None = None
     try:
+        # Setup happens inside the try block so a failure while creating the
+        # dump script or temp directory still reaches the guarded cleanup.
+        dump_script = write_dump_script()
+        redirect_dir = tempfile.mkdtemp(prefix="shellwords-cmd-redirect-")
         for index, value in enumerate(cases):
             actual = cmd_roundtrip([quoted[index]], dump_script)
             if value in KNOWN_LIMITATIONS:
@@ -200,8 +215,7 @@ def main() -> int:
                         f"stdout={completed.stdout!r} file={redirected!r}"
                     )
     finally:
-        os.unlink(dump_script)
-        shutil.rmtree(redirect_dir, ignore_errors=True)
+        cleanup_temps(dump_script, redirect_dir)
 
     print(
         f"corpus: {len(cases)} values ({len(CORPUS)} shared + "

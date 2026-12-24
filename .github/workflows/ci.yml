@@ -146,7 +146,7 @@ jobs:
       - name: library must stay fully covered
         run: |
           moon coverage analyze -p sjq497/shellwords | tee coverage.txt
-          grep -F "fully covered" coverage.txt
+          grep -Fx "All source files are fully covered" coverage.txt
 
   shell-verification:
     name: verify quoting against real shells (Linux)

@@ -4,6 +4,54 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.1] - 2026-12-24
+
+### Fixed
+
+- CLI `--shell` selector values are now validated during target resolution,
+  after flag validation. `split --shell nu` reports `--shell is not valid for
+  split` instead of an unactionable `unknown shell` diagnostic, and selectors
+  supplied through `--shell` share the registry-listing
+  `unknown shell: <value> (expected ...)` message used for `SHELLWORDS_SHELL`.
+- `--shell` missing-value diagnostics now include the `--shell=NAME` hint when
+  the next token looks like an option, matching `--redirect`.
+- `quote`, `quote --all` and cmd `render` diagnostics now append the same
+  `(target: ...)` suffix as `join`/`render`; `quote --all` validates every
+  family column with its own rules, so CR/LF and U+001A name `cmd` while NUL
+  names the first column.
+- `EnvSnapshot::from_map` now detects the standard Windows environment marker
+  keys (`SystemRoot`, `windir`, `ComSpec`, `PATHEXT`) case-insensitively,
+  matching the live `windows_environment_hint` probe. The live marker fallback
+  is now compiled only for wasm/wasm-gc/js targets, so a native POSIX host with
+  lowercase `systemroot`-like variables keeps case-sensitive environment
+  lookups.
+- Checked PowerShell native rendering of cmd-reparsed targets (`.cmd`/`.bat`/
+  `cmd.exe`) now accepts smart quotes in the program path, which
+  `quote_powershell_always` doubles like ASCII `'`; only `%` in the program
+  path and line breaks remain `PowerShellNativeUnsupported`, matching the
+  documented contract and language mode.
+- `pwsh-preview` / `pwsh-preview.exe` (PowerShell 7 preview installs) now
+  resolve to the `pwsh7` profile.
+- The defensive unknown-subcommand error in CLI target resolution now escapes
+  control characters in the subcommand name.
+- `scripts/verify_split.py` now exposes `oracle_case_selection` (unit-tested)
+  and prints how many oracle-unsafe split cases are skipped per shell instead
+  of filtering them silently; `scripts/verify_cmd_argv.py` creates and removes
+  its dump script and redirect directory inside guarded `try`/`finally`
+  cleanup, covered by `scripts/test_scripts.py`. `scripts/verify_render_argv.py`
+  creates its temporary work directory only after dependency checks and writes
+  the dump script inside the guarded block, so `--require-*` early failures no
+  longer leak temp directories. The CI coverage gate now matches the exact
+  `All source files are fully covered` line.
+
+### Changed
+
+- Version bumped to 0.8.1. Module test count is now 111 (85 library + 26 CLI),
+  adding CLI coverage for `--comments` splitting, `quote --all`/`join --all`
+  text and JSON output, family-target `--batch`, defensive dispatch branches,
+  selector resolution, JSON control-character escaping and Windows marker case
+  folding.
+
 ## [0.8.0] - 2026-12-23
 
 ### Security

@@ -116,20 +116,24 @@ fn check_powershell_native(
   program : String,
   args : Array[String],
 ) -> Result[Unit, RenderError] {
-  if is_powershell_native_unsupported(program) {
-    return Err(PowerShellNativeUnsupported)
-  }
   if is_cmd_reparsed_program(program) {
-    // The cmd-target branch quotes arguments through the direct-cmd caret
-    // layer before wrapping them as PowerShell literals. `%`, smart quotes and
-    // a literal `--%` are therefore safe there; only line breaks remain
-    // unrepresentable in a cmd.exe command line.
+    // The cmd-target branch quotes the program with `quote_powershell_always`
+    // (smart single quotes are doubled like ASCII `'`) and arguments through
+    // the direct-cmd caret layer before wrapping them as PowerShell literals.
+    // `%` in the program path and line breaks are still outside the contract.
+    if has_percent_sign(program) ||
+      contains_powershell_native_line_break(program) {
+      return Err(PowerShellNativeUnsupported)
+    }
     for arg in args {
       if contains_powershell_native_line_break(arg) {
         return Err(PowerShellNativeUnsupported)
       }
     }
     return Ok(())
+  }
+  if is_powershell_native_unsupported(program) {
+    return Err(PowerShellNativeUnsupported)
   }
   for arg in args {
     if is_powershell_native_unsupported(arg) {

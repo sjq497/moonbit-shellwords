@@ -125,20 +125,17 @@ fn option_suffix(token : String, prefix : String) -> String? {
 }
 
 ///|
-/// Whether a `--shell` / `SHELLWORDS_SHELL` value names `auto`, a family, a
-/// concrete profile, or an accepted alias/path.
-fn is_valid_shell_selector(value : String) -> Bool {
-  let trimmed = value.trim().to_owned()
-  trimmed.to_lower() == "auto" || @lib.Shell::parse(trimmed) is Some(_)
-}
-
-///|
 /// Parse the tokens after the subcommand.
 ///
 /// Options are only recognised before the first positional argument; after that
 /// every token is data, like `getopt`. `--` ends option parsing explicitly, so
 /// a value that starts with `-` can still be passed first, and an unknown
 /// option is an error instead of being silently treated as an argument.
+/// `--shell` only checks that a non-empty selector was supplied; whether the
+/// selector names a real shell is decided later by target resolution, after
+/// `validate_flags` has rejected `--shell` for subcommands that take no target.
+/// That ordering makes `split --shell nu` report `--shell is not valid for
+/// split` instead of an `unknown shell` diagnostic the user cannot act on.
 fn parse_flags(rest : Array[String]) -> Result[Parsed, String] {
   let mut shell : String? = None
   let mut comments = false
@@ -161,15 +158,18 @@ fn parse_flags(rest : Array[String]) -> Result[Parsed, String] {
     } else if token == "--help" || token == "-h" {
       return Ok({ flags: default_flags(), positional: [], help: true, })
     } else if token == "--shell" || token == "-s" {
-      if i + 1 >= rest.length() || looks_like_option(rest[i + 1]) {
+      if i + 1 >= rest.length() {
         return Err("--shell needs a value")
       }
-      let value = rest[i + 1].trim().to_owned()
+      let raw = rest[i + 1]
+      if looks_like_option(raw) {
+        return Err(
+          "--shell needs a value (use --shell=NAME for a selector starting with `-`)",
+        )
+      }
+      let value = raw.trim().to_owned()
       if value == "" {
         return Err("--shell needs a value")
-      }
-      if !is_valid_shell_selector(value) {
-        return Err("unknown shell: " + json_escape(value))
       }
       shell = Some(value)
       i = i + 2
@@ -177,9 +177,6 @@ fn parse_flags(rest : Array[String]) -> Result[Parsed, String] {
       let trimmed = value.trim().to_owned()
       if trimmed == "" {
         return Err("--shell needs a value")
-      }
-      if !is_valid_shell_selector(trimmed) {
-        return Err("unknown shell: " + json_escape(trimmed))
       }
       shell = Some(trimmed)
       i = i + 1

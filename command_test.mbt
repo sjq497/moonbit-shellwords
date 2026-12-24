@@ -703,6 +703,24 @@ test "command: PowerShell cmd targets use cmd-safe arguments and the Windows pas
     )
     is Ok(_),
   )
+  // Smart quotes in a cmd-reparsed program path are doubled by the PowerShell
+  // single-quoted literal (as in language mode); only `%` and line breaks
+  // remain outside the checked native contract.
+  let smart_program = @shellwords.Command::new("C:\\Temp\\tool\u{2019}s.cmd").arg(
+    "x",
+  )
+  assert_true(
+    smart_program.try_render_mode(
+      @shellwords.Shell::PowerShell,
+      @shellwords.RenderMode::Native,
+    )
+    is Ok(_),
+  )
+  assert_true(
+    smart_program
+    .render_powershell_native()
+    .contains("'C:\\Temp\\tool\u{2019}\u{2019}s.cmd'"),
+  )
   assert_eq(
     @shellwords.Command::new("C:\\Temp\\tool.cmd")
     .arg("a\nb")

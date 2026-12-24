@@ -319,7 +319,9 @@ fn profile_alias(token : String, path_style : Bool) -> ShellProfile? {
       } else {
         Some(PowerShell5)
       }
-    "pwsh7" | "pwsh" | "powershell7" => Some(Pwsh7)
+    // `pwsh-preview` is the real executable name of PowerShell 7 preview
+    // installs (for example `...\PowerShell\7-preview\pwsh-preview.exe`).
+    "pwsh7" | "pwsh" | "powershell7" | "pwsh-preview" => Some(Pwsh7)
     "pwsh 7" | "powershell 7" => if path_style { None } else { Some(Pwsh7) }
     // Bare-only convenience aliases. Their names collide with ordinary
     // executables or are not real executable file names.
