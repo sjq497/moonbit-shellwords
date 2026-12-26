@@ -960,7 +960,7 @@ def main(argv: list[str] | None = None) -> int:
                         if (
                             completed.returncode != 0
                             or os.path.exists(pwned)
-                            or b"x&echo.>pwned.txt" not in completed.stdout
+                            or completed.stdout.count(b"x&echo.>pwned.txt") < 4
                         ):
                             fail(
                                 f"render powershell {mode_name} trailing-space/alias cmd target via {label} [{mode_label}]",

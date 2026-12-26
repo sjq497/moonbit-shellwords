@@ -6,9 +6,11 @@ returned last time, so this script supplies the missing oracle: every corpus
 value is quoted by the library, pasted after `cmd.exe /c`, and the argument the
 target program actually receives is compared byte for byte.
 
-The prefix (interpreter + dump script) is quoted with `subprocess.list2cmdline`,
-which is an independent implementation of the MSVCRT rules, so the library is
-never used to validate itself.
+The interpreter/redirect prefix and dump-script token are quoted with the
+independent cmd-aware helper below (handling spaces, `&`, `%` and token
+delimiters), and the dump script is invoked by relative basename from its own
+directory so a TEMP path with metacharacters never reaches cmd.exe raw. The
+library under test is never used to validate itself.
 
 Usage (from the repository root, Windows only):
 
@@ -120,7 +122,7 @@ def run_cmd(
     inner = (
         cmd_quote_prefix_token(sys.executable)
         + " "
-        + subprocess.list2cmdline([dump_script])
+        + cmd_quote_prefix_token(dump_script)
         + " "
         + " ".join(quoted_args)
     )

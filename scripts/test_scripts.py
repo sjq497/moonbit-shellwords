@@ -208,6 +208,14 @@ class VerifyCmdArgvTests(unittest.TestCase):
             with open(redirect, encoding="utf-8") as handle:
                 self.assertEqual(json.load(handle), ["a b"])
 
+    @unittest.skipUnless(os.name == "nt", "cmd.exe is Windows-only")
+    def test_dump_script_name_with_ampersand_roundtrips(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="sw&dump-") as temp:
+            dump = os.path.join(temp, "du&mp.py")
+            with open(dump, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(verify_cmd_argv.DUMP)
+            self.assertEqual(verify_cmd_argv.cmd_roundtrip(['"a b"'], dump), ["a b"])
+
 
 class OracleSelectionTests(unittest.TestCase):
     def test_oracle_case_selection_reports_skipped_cases(self) -> None:
@@ -488,10 +496,8 @@ class ReleaseGitTests(unittest.TestCase):
                     "--require-clean", "--require-tag-at-head"
                 )
         self.assertEqual(code, 1, output)
-        self.assertIn("--require-clean", output)
-        self.assertTrue(
-            "not clean" in output or "not a git repository" in output, output
-        )
+        self.assertIn("tag 'v0.8.0' does not exist", output)
+        self.assertIn("git status failed", output)
 
     def test_branch_ref_passes_and_malformed_ref_fails(self) -> None:
         branch = self.git("rev-parse", "--abbrev-ref", "HEAD")
