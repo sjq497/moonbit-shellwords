@@ -74,11 +74,17 @@ def posix_target(selector: str, shells: list[str]) -> tuple[str, str] | None:
         roots = [os.environ.get("MSYS2_ROOT", "")]
         msystem_prefix = os.environ.get("MSYSTEM_PREFIX", "")
         if msystem_prefix:
-            # MSYSTEM_PREFIX points at <root>/ucrt64 (or mingw64/msys); the
-            # POSIX shells live under <root>/usr/bin, so include both the
-            # prefix itself and its parent root.
+            # MSYSTEM_PREFIX points at <root>/ucrt64 (or mingw64/msys). Include
+            # it verbatim, and include its parent only when it is a real MSYS2
+            # root: the prefix directory exists and `usr/bin/pacman.exe` is
+            # present. Git for Windows also ships `etc/msystem` and an `ucrt64`
+            # directory but has no pacman, so it must not masquerade as MSYS2.
             roots.append(msystem_prefix)
-            roots.append(os.path.dirname(os.path.normpath(msystem_prefix)))
+            parent = os.path.dirname(os.path.normpath(msystem_prefix))
+            if os.path.isdir(msystem_prefix) and os.path.isfile(
+                os.path.join(parent, "usr", "bin", "pacman.exe")
+            ):
+                roots.append(parent)
         msys_pool = []
         for shell in pool:
             lower = shell.replace("\\", "/").lower()

@@ -988,6 +988,11 @@ def main(argv: list[str] | None = None) -> int:
             for label, ps_exe in powershells:
                 for mode_label, preference in native_argument_modes(ps_exe):
                     for mode_name, native in [("language", False), ("native", True)]:
+                        if not native and preference == "Legacy":
+                            # Language mode intentionally does not override an
+                            # ambient legacy native argument passer; the native
+                            # renderer's Legacy coverage above exercises that.
+                            continue
                         unix_values = native_values
                         commands = [
                             render_with_cli(

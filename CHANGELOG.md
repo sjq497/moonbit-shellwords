@@ -44,9 +44,12 @@ All notable changes to this project are documented here. The format follows
   PowerShell 7.4+ native pipelines are required.
 - Fish program position now emits `command env '<program>' ...` for forced
   external programs, so a user-defined function/alias named `env` cannot
-  intercept the launcher. Fish's preloaded `trap` and `alias` compatibility
-  shims (which build/source code from their argument text) are included in the
-  forced external set alongside `eval`, `source`, `.`, `exit`, and keywords.
+  intercept the launcher. Fish's preloaded `trap`, `alias`, `funced`,
+  `fish_config` and internal `__fish_*` helpers (which build/source/eval or
+  otherwise execute their argument text, including `fish_config prompt choose`
+  sourcing an argument-controlled path) are included in the forced external set
+  alongside `eval`, `source`, `.`, `exit`, and keywords; the entire `__fish_`
+  namespace is treated as internal and forced external by prefix.
 
 ### Fixed
 

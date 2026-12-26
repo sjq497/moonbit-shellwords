@@ -269,6 +269,15 @@ def main(argv: list[str] | None = None) -> int:
                 ["alias", "x; end; touch PWNED; function y", "true"],
                 "command env 'alias' 'x; end; touch PWNED; function y' true",
             ),
+            (["funced", "x", "y"], "command env 'funced' x y"),
+            (
+                ["__fish_echo", "echo", "PWNED"],
+                "command env '__fish_echo' echo PWNED",
+            ),
+            (
+                ["fish_config", "prompt", "choose", "../../pwn"],
+                "command env 'fish_config' prompt choose ../../pwn",
+            ),
         ]
         for keyword_args, expected_line in keyword_cases:
             keyword_line = run_cli(
@@ -297,6 +306,26 @@ def main(argv: list[str] | None = None) -> int:
             ["exit", "0"],
             ["trap", "touch PWNED", "EXIT"],
             ["alias", "x; end; touch PWNED; function y", "true"],
+            ["__fish_echo", "echo", "PWNED"],
+            [
+                "__fish_argcomplete_complete",
+                "python",
+                "-c",
+                "open('PWNED2','w').write('x')",
+            ],
+            [
+                "__fish_cache_sourced_completions",
+                "python",
+                "-c",
+                "print('echo PWNED_CACHE')",
+            ],
+            ["__fish_complete_list", "x", "echo PWNED_LIST", "a", "b"],
+            [
+                "funced",
+                "--editor=fish --no-config",
+                "x\nend\necho PWNED_FUNCED\nfunction y",
+            ],
+            ["fish_config", "prompt", "choose", "../../pwn"],
         ]
         for program_args in hostile_programs:
             hostile_line = run_cli(

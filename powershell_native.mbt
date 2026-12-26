@@ -264,21 +264,20 @@ fn render_powershell_native_command(
   // command (or corrupt argv). Use cmd-layer quoting and select the Windows
   // argument passer on PowerShell 7.3+; PS5.1/7.0-7.2 already use the legacy
   // cmd-compatible passer.
-  if is_cmd_reparsed_program(program) && has_percent_sign(program) {
-    return powershell_cmd_program_percent_notice
-  }
-  if is_cmd_reparsed_program(program) && args.length() > 0 {
+  if is_cmd_reparsed_program(program) {
     match powershell_cmd_target_notice(program, args) {
       Some(notice) => return notice
       None => ()
     }
-    let invocation = powershell_cmd_invocation(program, args)
-    let redirect_suffix = match redirect {
-      Some(path) => powershell_redirect_suffix(path)
-      None => ""
+    if args.length() > 0 {
+      let invocation = powershell_cmd_invocation(program, args)
+      let redirect_suffix = match redirect {
+        Some(path) => powershell_redirect_suffix(path)
+        None => ""
+      }
+      let body = powershell_forwarding(invocation + redirect_suffix)
+      return powershell_preference_wrapper(body)
     }
-    let body = powershell_forwarding(invocation + redirect_suffix)
-    return powershell_preference_wrapper(body)
   }
   if args.length() == 0 {
     let base = "& \{program_literal}"

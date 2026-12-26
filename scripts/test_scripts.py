@@ -93,8 +93,8 @@ class VerifyInitTests(unittest.TestCase):
         import verify_init
 
         bash = "/usr/bin/bash"
-        git_bash = r"C:\Program Files\Git\bin\bash.exe"
-        msys_bash = r"D:\msys2\usr\bin\bash.exe"
+        git_bash = "/usr/local/git/bin/bash"
+        msys_bash = "/opt/msys2/usr/bin/bash"
         self.assertIsNone(verify_init.posix_target("zsh", [bash]))
         self.assertIsNone(verify_init.posix_target("dash", [git_bash]))
         self.assertIsNone(verify_init.posix_target("git-bash", [bash]))
@@ -106,11 +106,48 @@ class VerifyInitTests(unittest.TestCase):
     def test_msystem_prefix_parent_root_is_accepted_for_msys2(self) -> None:
         import verify_init
 
-        root = os.path.abspath(os.path.join(os.getcwd(), "custom-shell-root"))
-        shell = os.path.join(root, "usr", "bin", "bash.exe")
-        prefix = os.path.join(root, "ucrt64")
-        with mock.patch.dict(os.environ, {"MSYSTEM_PREFIX": prefix}):
-            self.assertIsNotNone(verify_init.posix_target("msys2", [shell]))
+        with tempfile.TemporaryDirectory() as temp:
+            root = os.path.join(temp, "custom-shell-root")
+            shell = os.path.join(root, "usr", "bin", "bash.exe")
+            prefix = os.path.join(root, "ucrt64")
+            os.makedirs(os.path.join(root, "etc"))
+            os.makedirs(prefix)
+            os.makedirs(os.path.join(root, "usr", "bin"))
+            with open(os.path.join(root, "etc", "msystem"), "w", encoding="utf-8") as h:
+                h.write("MSYSTEM=UCRT64\n")
+            with open(os.path.join(root, "usr", "bin", "pacman.exe"), "w", encoding="utf-8") as h:
+                h.write("")
+            with mock.patch.dict(
+                os.environ,
+                {"MSYSTEM_PREFIX": prefix, "MSYS2_ROOT": ""},
+            ):
+                self.assertIsNotNone(verify_init.posix_target("msys2", [shell]))
+
+            # Git for Windows also ships etc/msystem and an ucrt64 directory,
+            # but it has no pacman; its MSYSTEM_PREFIX parent must not satisfy
+            # the msys2 selector.
+            git_root = os.path.join(temp, "Git")
+            git_shell = os.path.join(git_root, "usr", "bin", "bash.exe")
+            git_prefix = os.path.join(git_root, "ucrt64")
+            os.makedirs(os.path.join(git_root, "etc"))
+            os.makedirs(git_prefix)
+            os.makedirs(os.path.join(git_root, "cmd"))
+            os.makedirs(os.path.join(git_root, "mingw64", "bin"))
+            with open(os.path.join(git_root, "etc", "msystem"), "w", encoding="utf-8") as h:
+                h.write("MSYSTEM=MINGW64\n")
+            with open(os.path.join(git_root, "cmd", "git.exe"), "w", encoding="utf-8") as h:
+                h.write("")
+            with open(
+                os.path.join(git_root, "mingw64", "bin", "git.exe"),
+                "w",
+                encoding="utf-8",
+            ) as h:
+                h.write("")
+            with mock.patch.dict(
+                os.environ,
+                {"MSYSTEM_PREFIX": git_prefix, "MSYS2_ROOT": ""},
+            ):
+                self.assertIsNone(verify_init.posix_target("msys2", [git_shell]))
 
 
 class CleanupTempsTests(unittest.TestCase):

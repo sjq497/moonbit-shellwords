@@ -248,16 +248,24 @@ fn is_posix_precommand_word(program : String) -> Bool {
 
 ///|
 /// Fish keywords, keyword-like builtins and code-executing builtins/preloaded
-/// shims that Fish still recognises in command position even when the word is
-/// quoted. They are routed through the external `command env` launcher so an
-/// argv program named `if`, `time`, `command`, `.`, `source`, `eval`, `trap`,
-/// `alias`, etc. resolves to the external executable instead of being parsed
-/// as Fish syntax or executing its arguments as Fish code. `command` bypasses
-/// user-defined `env` functions/aliases; `trap` and `alias` are preloaded Fish
-/// compatibility functions that source argument-derived code. Ordinary Fish
-/// builtins (for example `echo`) keep the documented builtin-precedence
-/// behaviour, matching the POSIX renderer.
+/// functions that Fish still recognises in command position even when the word
+/// is quoted. They are routed through the external `command env` launcher so
+/// an argv program named `if`, `time`, `command`, `.`, `source`, `eval`,
+/// `trap`, `alias`, `funced`, or any internal `__fish_*` helper resolves to the
+/// external executable instead of being parsed as Fish syntax or executing its
+/// arguments as Fish code. `command` bypasses user-defined `env`
+/// functions/aliases; `trap`, `alias` and several `__fish_*` helpers are
+/// preloaded Fish compatibility/internal functions that execute or source
+/// argument-derived code, and `funced` writes and sources an editor buffer.
+/// Ordinary Fish builtins (for example `echo`) keep the documented
+/// builtin-precedence behaviour, matching the POSIX renderer.
 fn is_fish_external_forced(program : String) -> Bool {
+  // Fish's internal helper functions (`__fish_*`) run with shell privileges and
+  // several execute/echo/eval their arguments; none are intended as external
+  // commands, so force the whole private namespace through `command env`.
+  if program.has_prefix("__fish_") {
+    return true
+  }
   match program {
     "."
     | "!"
@@ -274,8 +282,10 @@ fn is_fish_external_forced(program : String) -> Bool {
     | "eval"
     | "exec"
     | "exit"
+    | "fish_config"
     | "for"
     | "function"
+    | "funced"
     | "if"
     | "not"
     | "or"
@@ -815,18 +825,17 @@ fn render_command_parts(
       Some(path) => powershell_redirect_suffix(path)
       None => ""
     }
-    if is_cmd_reparsed_program(program) && has_percent_sign(program) {
-      return powershell_cmd_program_percent_notice
-    }
-    if is_cmd_reparsed_program(program) && args.length() > 0 {
+    if is_cmd_reparsed_program(program) {
       match powershell_cmd_target_notice(program, args) {
         Some(notice) => return notice
         None => ()
       }
-      let invocation = powershell_cmd_invocation(program, args)
-      return powershell_preference_wrapper(
-        powershell_forwarding(invocation + redirect_suffix),
-      )
+      if args.length() > 0 {
+        let invocation = powershell_cmd_invocation(program, args)
+        return powershell_preference_wrapper(
+          powershell_forwarding(invocation + redirect_suffix),
+        )
+      }
     }
     if has_percent_sign(program) ||
       (args.length() > 0 && powershell_args_need_cmd_guard(args)) {

@@ -133,6 +133,29 @@ test "shell: quote and join dispatch" {
     ]),
     "command env 'alias' 'x; end; touch PWNED; function y' true",
   )
+  // Fish preloads `funced` and internal `__fish_*` helpers that write/source
+  // buffers or execute their arguments; the entire internal namespace and
+  // `funced` must be forced external as well.
+  assert_eq(
+    @shellwords.Shell::Fish.join(["funced", "x", "y"]),
+    "command env 'funced' x y",
+  )
+  assert_eq(
+    @shellwords.Shell::Fish.join(["__fish_echo", "echo", "PWNED"]),
+    "command env '__fish_echo' echo PWNED",
+  )
+  assert_eq(
+    @shellwords.Shell::Fish.join(["__fish_complete_list", "x", "echo PWNED"]),
+    "command env '__fish_complete_list' x 'echo PWNED'",
+  )
+  // `fish_config prompt choose <traversal>` sources files relative to its
+  // prompt directory; it must not be callable with argument-controlled paths.
+  assert_eq(
+    @shellwords.Shell::Fish.join([
+      "fish_config", "prompt", "choose", "../../pwn",
+    ]),
+    "command env 'fish_config' prompt choose ../../pwn",
+  )
   assert_eq(@shellwords.Shell::Fish.join_args(["if", "a b"]), "if 'a b'")
 }
 
@@ -1225,6 +1248,25 @@ test "command: checked PowerShell language and join reject cmd-target notices" {
   assert_eq(
     program_break.render_redirect(@shellwords.Shell::PowerShell, "out.txt"),
     notice,
+  )
+  // A static cmd target with a line separator in the program name fails closed
+  // even when there are no arguments, and never gains a redirect suffix.
+  let program_break_no_args = @shellwords.Command::new("a\nb.cmd")
+  assert_eq(program_break_no_args.render(@shellwords.Shell::PowerShell), notice)
+  assert_eq(program_break_no_args.render_powershell_native(), notice)
+  assert_eq(
+    program_break_no_args.render_redirect(
+      @shellwords.Shell::PowerShell,
+      "out.txt",
+    ),
+    notice,
+  )
+  assert_eq(
+    program_break_no_args.try_render_mode(
+      @shellwords.Shell::PowerShell,
+      @shellwords.RenderMode::Language,
+    ),
+    Err(@shellwords.PowerShellNativeUnsupported),
   )
   assert_eq(
     percent_program.render_redirect(@shellwords.Shell::PowerShell, "out.txt"),
