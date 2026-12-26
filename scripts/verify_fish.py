@@ -253,14 +253,22 @@ def main(argv: list[str] | None = None) -> int:
 
         # 3. Keyword-shaped program names use env and remain executable.
         keyword_cases = [
-            (["time", "--version"], "env 'time' --version"),
-            (["!", "echo", "PWNED"], "env '!' echo PWNED"),
-            (["if", "x"], "env 'if' x"),
+            (["time", "--version"], "command env 'time' --version"),
+            (["!", "echo", "PWNED"], "command env '!' echo PWNED"),
+            (["if", "x"], "command env 'if' x"),
             (["a=b", "sh", "-c", "echo PWNED"], "'a=b' sh -c 'echo PWNED'"),
-            ([".", "pwn.fish"], "env '.' pwn.fish"),
-            (["source", "pwn.fish"], "env 'source' pwn.fish"),
-            (["eval", "echo PWNED"], "env 'eval' 'echo PWNED'"),
-            (["exit", "0"], "env 'exit' 0"),
+            ([".", "pwn.fish"], "command env '.' pwn.fish"),
+            (["source", "pwn.fish"], "command env 'source' pwn.fish"),
+            (["eval", "echo PWNED"], "command env 'eval' 'echo PWNED'"),
+            (["exit", "0"], "command env 'exit' 0"),
+            (
+                ["trap", "touch PWNED", "EXIT"],
+                "command env 'trap' 'touch PWNED' EXIT",
+            ),
+            (
+                ["alias", "x; end; touch PWNED; function y", "true"],
+                "command env 'alias' 'x; end; touch PWNED; function y' true",
+            ),
         ]
         for keyword_args, expected_line in keyword_cases:
             keyword_line = run_cli(
@@ -287,6 +295,8 @@ def main(argv: list[str] | None = None) -> int:
             ["source", "pwn.fish"],
             ["eval", "echo PWNED"],
             ["exit", "0"],
+            ["trap", "touch PWNED", "EXIT"],
+            ["alias", "x; end; touch PWNED; function y", "true"],
         ]
         for program_args in hostile_programs:
             hostile_line = run_cli(
@@ -303,6 +313,31 @@ def main(argv: list[str] | None = None) -> int:
                 )
         if not failures:
             print("OK   [render --shell fish: hostile program names do not execute]")
+
+        # A user-defined function named `env` must not intercept the external
+        # launcher used by forced program positions (`command env`).
+        env_shadow_line = run_cli(
+            "render", "--shell", "fish", "--", "time", "--version"
+        ).rstrip("\r\n")
+        completed = run_fish_script(
+            fish_exe,
+            "function env\n  echo ENV_FUNC_RAN $argv\nend\n"
+            + env_shadow_line
+            + "\necho STILL_HERE\n",
+            work,
+        )
+        if (
+            b"ENV_FUNC_RAN" in completed.stdout
+            or b"STILL_HERE" not in completed.stdout
+        ):
+            failures += 1
+            print(
+                "FISH ENV SHADOW INTERCEPT: "
+                f"line={env_shadow_line!r} stdout={completed.stdout!r} "
+                f"stderr={completed.stderr[:200]!r}"
+            )
+        else:
+            print("OK   [render --shell fish: forced launcher bypasses env function]")
 
         # 4. A literal `~` redirect target must not expand to the home directory.
         tilde_dir = os.path.join(work, "~")

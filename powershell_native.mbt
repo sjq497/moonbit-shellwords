@@ -144,6 +144,29 @@ fn check_powershell_native(
 }
 
 ///|
+/// Check the language-mode boundary for a statically cmd-reparsed target: a
+/// bare name or Windows-style path (drive prefix/backslash), not a POSIX-style
+/// slash path such as `./cmd` (which relies on the host-aware runtime guard).
+///
+/// Ordinary PowerShell functions, cmdlets, scripts and `.exe` targets can carry
+/// line breaks safely inside single-quoted literals, so they are not restricted
+/// here. `.cmd`/`.bat`/`cmd.exe` targets are re-parsed by cmd.exe after
+/// PowerShell, where a program path containing `%` or any line separator in the
+/// program/arguments is not representable; those inputs fail like the native
+/// checked path (arguments may still contain `%`, smart quotes and `--%`, since
+/// the cmd-safe layer handles them).
+fn check_powershell_language_cmd_target(
+  program : String,
+  args : Array[String],
+) -> Result[Unit, RenderError] {
+  if is_cmd_reparsed_program(program) {
+    check_powershell_native(program, args)
+  } else {
+    Ok(())
+  }
+}
+
+///|
 /// Encode one argument for a Windows PowerShell 5.1 / Legacy stop-parsing
 /// command that contains `|` or `&&`.
 ///
@@ -245,13 +268,9 @@ fn render_powershell_native_command(
     return powershell_cmd_program_percent_notice
   }
   if is_cmd_reparsed_program(program) && args.length() > 0 {
-    if contains_powershell_native_line_break(program) {
-      return powershell_cmd_line_break_notice
-    }
-    for arg in args {
-      if contains_powershell_native_line_break(arg) {
-        return powershell_cmd_line_break_notice
-      }
+    match powershell_cmd_target_notice(program, args) {
+      Some(notice) => return notice
+      None => ()
     }
     let invocation = powershell_cmd_invocation(program, args)
     let redirect_suffix = match redirect {
@@ -341,16 +360,15 @@ fn render_powershell_native_command(
     redirect_suffix +
     " }"
   }
-  let normal_branch = "if ((($PSVersionTable.PSVersion.Major -gt 7) -or ($PSVersionTable.PSVersion.Major -eq 7 -and $PSVersionTable.PSVersion.Minor -ge 3))) { $PSNativeCommandArgumentPassing = 'Standard'; " +
+  let normal_branch = "if (" +
+    powershell_ps73_test +
+    ") { $PSNativeCommandArgumentPassing = 'Standard'; " +
     ps7_branch +
     " } else { " +
     legacy_branch +
     " }"
   if has_percent_sign(program) || powershell_args_need_cmd_guard(args) {
-    let cmd_branch = powershell_cmd_branch(
-      program,
-      powershell_cmd_invocation(program, args) + redirect_suffix,
-    )
+    let cmd_branch = powershell_cmd_branch(program, args, redirect_suffix)
     return powershell_cmd_guard_wrapper(program, normal_branch, cmd_branch)
   }
   "& { " + normal_branch + " }"

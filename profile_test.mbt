@@ -216,13 +216,27 @@ test "profile: try_render_profile selects strict modes" {
   )
   let language = percent.render_profile(@shellwords.ShellProfile::PowerShell5)
   assert_true(language.contains("GetCommand('python'"))
-  assert_eq(
-    percent.try_render_profile(
+  let redirected = percent
+    .try_render_profile(
       @shellwords.ShellProfile::PowerShell5,
       @shellwords.RenderMode::Language,
       redirect="a[b].txt",
+    )
+    .unwrap()
+  // Every runtime branch redirects its own invocation; the redirect is not
+  // appended after the whole guard, where it would also turn a fail-closed
+  // cmd-target notice into a file-writing pipeline.
+  assert_true(
+    redirected.contains(
+      "& 'python' '^\"a^%b^\"' | Out-File -LiteralPath 'a[b].txt'",
     ),
-    Ok(language + " | Out-File -LiteralPath 'a[b].txt'"),
+  )
+  assert_true(
+    redirected.contains("& 'python' 'a%b' | Out-File -LiteralPath 'a[b].txt'"),
+  )
+  assert_eq(
+    redirected.has_suffix("} | Out-File -LiteralPath 'a[b].txt'"),
+    false,
   )
 }
 
@@ -699,5 +713,46 @@ test "posix program position: code-executing builtins and job-spec names are for
     .arg("status")
     .render(@shellwords.Shell::Posix),
     "git status",
+  )
+}
+
+///|
+test "profile: init_shellwords_env covers every supported terminal" {
+  let cases : Array[(@shellwords.ShellProfile, String)] = [
+    (@shellwords.ShellProfile::Sh, "export SHELLWORDS_SHELL='sh'"),
+    (@shellwords.ShellProfile::Bash, "export SHELLWORDS_SHELL='bash'"),
+    (@shellwords.ShellProfile::Dash, "export SHELLWORDS_SHELL='dash'"),
+    (@shellwords.ShellProfile::Zsh, "export SHELLWORDS_SHELL='zsh'"),
+    (@shellwords.ShellProfile::Ksh, "export SHELLWORDS_SHELL='ksh'"),
+    (@shellwords.ShellProfile::Mksh, "export SHELLWORDS_SHELL='mksh'"),
+    (@shellwords.ShellProfile::Fish, "set -gx SHELLWORDS_SHELL fish"),
+    (@shellwords.ShellProfile::GitBash, "export SHELLWORDS_SHELL='git-bash'"),
+    (@shellwords.ShellProfile::Msys2, "export SHELLWORDS_SHELL='msys2'"),
+    (@shellwords.ShellProfile::Cmd, "set SHELLWORDS_SHELL=cmd"),
+    (
+      @shellwords.ShellProfile::PowerShell5,
+      "$env:SHELLWORDS_SHELL = 'powershell5'",
+    ),
+    (@shellwords.ShellProfile::Pwsh7, "$env:SHELLWORDS_SHELL = 'pwsh7'"),
+  ]
+  for entry in cases {
+    let (profile, expected) = entry
+    assert_eq(profile.init_shellwords_env(), expected)
+  }
+  assert_eq(
+    @shellwords.Shell::Posix.init_shellwords_env(),
+    "export SHELLWORDS_SHELL='posix'",
+  )
+  assert_eq(
+    @shellwords.Shell::Fish.init_shellwords_env(),
+    "set -gx SHELLWORDS_SHELL fish",
+  )
+  assert_eq(
+    @shellwords.Shell::Cmd.init_shellwords_env(),
+    "set SHELLWORDS_SHELL=cmd",
+  )
+  assert_eq(
+    @shellwords.Shell::PowerShell.init_shellwords_env(),
+    "$env:SHELLWORDS_SHELL = 'powershell'",
   )
 }

@@ -236,7 +236,7 @@ def run_cmd(line: str, cwd: str, env: dict[str, str]) -> subprocess.CompletedPro
     # path to cmd.exe breaks when TMP/TEMP contains spaces, `&` or non-ASCII
     # characters; the working directory itself is not re-parsed by cmd.
     path = os.path.join(cwd, "__shellwords_case.bat")
-    with open(path, "w", encoding="utf-8", newline="\r\n") as handle:
+    with open(path, "w", encoding="utf-8", newline="") as handle:
         handle.write("@echo off\r\nchcp 65001 >nul\r\n" + line + "\r\n")
     try:
         try:
@@ -459,7 +459,7 @@ def main(argv: list[str] | None = None) -> int:
                 + "\r\n"
             )
             batch_path = os.path.join(work, "__shellwords_batch.bat")
-            with open(batch_path, "w", encoding="utf-8", newline="\r\n") as handle:
+            with open(batch_path, "w", encoding="utf-8", newline="") as handle:
                 handle.write(batch_script)
             try:
                 try:
@@ -516,6 +516,82 @@ def main(argv: list[str] | None = None) -> int:
                 else:
                     print(f"OK   [render powershell language via {label}]")
 
+        # 3b. Runtime PATHEXT guard semantics in language mode: the guard is
+        #     dot-sourced so a stateful cmdlet keeps the caller's scope, the
+        #     temporary resolver variable does not leak, and pipeline input is
+        #     forwarded through a guarded (dot-sourced) invocation.
+        language_guard_line = render_with_cli(
+            "powershell", ["Set-Variable", "sw_guard_scope", "a=b"]
+        )
+        stdin_dump = os.path.join(work, "stdin_dump.py")
+        with open(stdin_dump, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(
+                "import json, sys\n"
+                "raw = sys.stdin.buffer.read()\n"
+                "text = raw.decode('utf-8-sig', errors='replace')\n"
+                "print(json.dumps({'argv': sys.argv[1:], 'stdin': text}))\n"
+            )
+        language_pipe_line = render_with_cli(
+            "powershell", [sys.executable, stdin_dump, "a=b"]
+        )
+        for label, ps_exe in powershells:
+            if not language_guard_line.startswith(". { if (& {"):
+                fail(
+                    f"render powershell guard scope via {label}",
+                    f"unexpected renderer shape: {language_guard_line[:160]!r}",
+                )
+            else:
+                guard_script = (
+                    "Set-Variable -Name sw_guard_scope -Value ''\n"
+                    + language_guard_line
+                    + "\n"
+                    "if ($sw_guard_scope -ne 'a=b') { [Console]::Error.WriteLine('GUARD_SCOPE_LOST'); exit 4 }\n"
+                    "if (Test-Path variable:__sw_c) { [Console]::Error.WriteLine('GUARD_VAR_LEAK'); exit 5 }\n"
+                    "[Console]::Out.WriteLine('GUARD_SCOPE_OK')\n"
+                )
+                completed = run_ps(ps_exe, guard_script, os.environ.copy(), cwd=work)
+                if completed.returncode != 0 or b"GUARD_SCOPE_OK" not in completed.stdout:
+                    fail(
+                        f"render powershell guard scope via {label}",
+                        f"rc={completed.returncode} stdout={completed.stdout[:200]!r} "
+                        f"stderr={completed.stderr[:300]!r}",
+                    )
+                else:
+                    print(f"OK   [render powershell guard scope via {label}]")
+            # Windows PowerShell 5.1 uses `$OutputEncoding` when piping to a
+            # native process and otherwise prepends a UTF-8 BOM (or transcodes
+            # with the ANSI code page). Set a BOM-less UTF-8 pipe encoder so the
+            # test isolates the renderer's pipeline forwarding from host setup.
+            pipe_script = (
+                "$OutputEncoding = New-Object System.Text.UTF8Encoding($false)\n"
+                "'piped-argv' | "
+                + language_pipe_line
+                + "\n"
+            )
+            completed = run_ps(ps_exe, pipe_script, os.environ.copy(), cwd=work)
+            try:
+                pipe_actual = json.loads(completed.stdout.decode("utf-8").strip())
+            except (ValueError, UnicodeDecodeError):
+                pipe_actual = None
+            pipe_stdin = (
+                pipe_actual.get("stdin", "").lstrip("\ufeff").strip()
+                if isinstance(pipe_actual, dict)
+                else ""
+            )
+            if (
+                completed.returncode != 0
+                or not isinstance(pipe_actual, dict)
+                or pipe_actual.get("argv") != ["a=b"]
+                or pipe_stdin != "piped-argv"
+            ):
+                fail(
+                    f"render powershell guard pipeline via {label}",
+                    f"rc={completed.returncode} actual={pipe_actual!r} "
+                    f"stdout={completed.stdout[:200]!r} stderr={completed.stderr[:300]!r}",
+                )
+            else:
+                print(f"OK   [render powershell guard pipeline via {label}]")
+
         # 4. Command::render_powershell_native on PS5.1 and pwsh 7+.
         #    Smart quotes are outside the native portability contract (checked
         #    render and CLI reject them), so exclude them here.
@@ -568,12 +644,12 @@ def main(argv: list[str] | None = None) -> int:
         # exact argv, so batch `%*` limitations cannot mask or fake failures.
         if os.name == "nt":
             marker_wrapper = os.path.join(work, "marker-wrapper.cmd")
-            with open(marker_wrapper, "w", encoding="utf-8", newline="\r\n") as handle:
+            with open(marker_wrapper, "w", encoding="utf-8", newline="") as handle:
                 handle.write(
                     "@echo off\r\nchcp 65001 >nul\r\necho WRAPPER_RAN\r\n"
                 )
             argv_wrapper = os.path.join(work, "argv-wrapper.cmd")
-            with open(argv_wrapper, "w", encoding="utf-8", newline="\r\n") as handle:
+            with open(argv_wrapper, "w", encoding="utf-8", newline="") as handle:
                 handle.write(
                     "@echo off\r\nchcp 65001 >nul\r\n"
                     + subprocess.list2cmdline([sys.executable])
@@ -707,7 +783,7 @@ def main(argv: list[str] | None = None) -> int:
             # with no `.cmd` extension can still resolve to a .cmd file. The
             # runtime guard must detect it and apply the cmd-safe argument layer.
             pathext_wrapper = os.path.join(work, "pathext-marker.cmd")
-            with open(pathext_wrapper, "w", encoding="utf-8", newline="\r\n") as handle:
+            with open(pathext_wrapper, "w", encoding="utf-8", newline="") as handle:
                 handle.write("@echo off\r\nchcp 65001 >nul\r\necho WRAPPER_RAN\r\n")
             pathext_env = os.environ.copy()
             pathext_env["PATH"] = work + os.pathsep + pathext_env.get("PATH", "")
@@ -745,6 +821,219 @@ def main(argv: list[str] | None = None) -> int:
                                 print(
                                     f"OK   [render powershell {mode_name} PATHEXT .cmd via {label} [{mode_label}]]"
                                 )
+
+            # PATHEXT -> .cmd exact argv, including cmd.exe token delimiters
+            # (`;`, `,`, `=`) and flags such as `--flag=value`, plus fail-closed
+            # line-separator handling and redirect suppression in the cmd branch.
+            pathext_argv_wrapper = os.path.join(work, "pathext-argv.cmd")
+            with open(pathext_argv_wrapper, "w", encoding="utf-8", newline="") as handle:
+                handle.write(
+                    "@echo off\r\nchcp 65001 >nul\r\n"
+                    + subprocess.list2cmdline([sys.executable])
+                    + ' "dump.py" %1\r\n'
+                )
+            for label, ps_exe in powershells:
+                for mode_label, preference in native_argument_modes(ps_exe):
+                    for mode_name, native in [("language", False), ("native", True)]:
+                        pathext_values = [
+                            value
+                            for value in argv_values
+                            if not (native and ("%" in value or value == "--%"))
+                        ]
+                        commands = [
+                            render_with_cli(
+                                "powershell",
+                                [".\\pathext-argv", value],
+                                native=native,
+                            )
+                            for value in pathext_values
+                        ]
+                        completed = run_ps(
+                            ps_exe,
+                            "\n".join(commands) + "\n",
+                            pathext_env,
+                            native_passing=preference,
+                            cwd=work,
+                        )
+                        output_lines = completed.stdout.decode(
+                            "utf-8", "replace"
+                        ).splitlines()
+                        actual_values: list[object] = []
+                        parse_ok = len(output_lines) == len(pathext_values)
+                        if parse_ok:
+                            for output_line in output_lines:
+                                try:
+                                    parsed = json.loads(output_line)
+                                except ValueError:
+                                    parse_ok = False
+                                    break
+                                if not isinstance(parsed, list) or len(parsed) != 1:
+                                    parse_ok = False
+                                    break
+                                actual_values.append(parsed[0])
+                        expected_values: list[object] = pathext_values
+                        if (
+                            completed.returncode != 0
+                            or not parse_ok
+                            or actual_values != expected_values
+                        ):
+                            fail(
+                                f"render powershell {mode_name} PATHEXT .cmd argv via {label} [{mode_label}]",
+                                f"rc={completed.returncode} parse_ok={parse_ok} "
+                                f"actual={actual_values!r} expected={expected_values!r} "
+                                f"stdout={completed.stdout[:500]!r} stderr={completed.stderr[:300]!r}",
+                            )
+                        else:
+                            print(
+                                f"OK   [render powershell {mode_name} PATHEXT .cmd argv via {label} [{mode_label}]]"
+                            )
+
+            # Language-mode runtime guard must fail closed for a PATHEXT `.cmd`
+            # target whose argument contains a line separator, and must not write
+            # either the marker file or the requested redirection.
+            for label, ps_exe in powershells:
+                for mode_label, preference in native_argument_modes(ps_exe):
+                    rendered = render_with_cli(
+                        "powershell",
+                        [".\\pathext-argv", "x\r\necho.>pwned.txt"],
+                        redirect="guard-out.txt",
+                    )
+                    for stale in ("pwned.txt", "guard-out.txt"):
+                        stale_path = os.path.join(work, stale)
+                        if os.path.exists(stale_path):
+                            os.unlink(stale_path)
+                    completed = run_ps(
+                        ps_exe,
+                        rendered + "\n",
+                        pathext_env,
+                        native_passing=preference,
+                        cwd=work,
+                    )
+                    if (
+                        completed.returncode != 0
+                        or os.path.exists(pwned)
+                        or os.path.exists(os.path.join(work, "guard-out.txt"))
+                        or b"shellwords: CR/LF is not representable" not in completed.stdout
+                    ):
+                        fail(
+                            f"render powershell PATHEXT .cmd newline guard via {label} [{mode_label}]",
+                            f"rendered={rendered[:300]!r} rc={completed.returncode} "
+                            f"stdout={completed.stdout[:300]!r} stderr={completed.stderr[:300]!r}",
+                        )
+                    else:
+                        print(
+                            f"OK   [render powershell PATHEXT .cmd newline guard via {label} [{mode_label}]]"
+                        )
+
+            # Trailing-whitespace cmd.exe names and aliases resolving to cmd.exe
+            # used to bypass both static classification and the runtime guard.
+            for label, ps_exe in powershells:
+                for mode_label, preference in native_argument_modes(ps_exe):
+                    for mode_name, native in [("language", False), ("native", True)]:
+                        if os.path.exists(pwned):
+                            os.unlink(pwned)
+                        commands = [
+                            render_with_cli(
+                                "powershell",
+                                [program, "/d", "/c", "echo", "x&echo.>pwned.txt"],
+                                native=native,
+                            )
+                            for program in ("cmd.exe ", "cmd ", "cmd.exe\u00a0")
+                        ]
+                        alias_line = render_with_cli(
+                            "powershell",
+                            ["sw_mycmd", "/d", "/c", "echo", "x&echo.>pwned.txt"],
+                            native=native,
+                        )
+                        script = (
+                            "Set-Alias sw_mycmd cmd.exe\n"
+                            + "\n".join(commands + [alias_line])
+                            + "\n"
+                        )
+                        completed = run_ps(
+                            ps_exe,
+                            script,
+                            os.environ.copy(),
+                            native_passing=preference,
+                            cwd=work,
+                        )
+                        if (
+                            completed.returncode != 0
+                            or os.path.exists(pwned)
+                            or b"x&echo.>pwned.txt" not in completed.stdout
+                        ):
+                            fail(
+                                f"render powershell {mode_name} trailing-space/alias cmd target via {label} [{mode_label}]",
+                                f"rc={completed.returncode} pwned={os.path.exists(pwned)} "
+                                f"stdout={completed.stdout[:400]!r} stderr={completed.stderr[:300]!r}",
+                            )
+                        else:
+                            print(
+                                f"OK   [render powershell {mode_name} trailing-space/alias cmd target via {label} [{mode_label}]]"
+                            )
+
+        # 4a-unix. On Unix-like hosts, native executables named `cmd` or
+        # `tool.cmd` are ordinary programs, not Windows cmd.exe/batch targets.
+        # PowerShell 7 must take the normal argument branch and preserve argv.
+        if os.name != "nt" and powershells:
+            for link_name in ("cmd", "tool.cmd"):
+                link_path = os.path.join(work, link_name)
+                if not os.path.exists(link_path):
+                    os.symlink(sys.executable, link_path)
+            # Use the portable native-argv subset for both modes: `--%` is
+            # consumed as PowerShell's stop-parsing token by native commands
+            # and is already covered as a language-level function argument by
+            # the probe above, while smart quotes/`%`/line breaks have their
+            # own native boundary tests.
+            for label, ps_exe in powershells:
+                for mode_label, preference in native_argument_modes(ps_exe):
+                    for mode_name, native in [("language", False), ("native", True)]:
+                        unix_values = native_values
+                        commands = [
+                            render_with_cli(
+                                "powershell",
+                                ["./" + link_name, dump, *unix_values],
+                                native=native,
+                            )
+                            for link_name in ("cmd", "tool.cmd")
+                        ]
+                        completed = run_ps(
+                            ps_exe,
+                            "\n".join(commands) + "\n",
+                            os.environ.copy(),
+                            native_passing=preference,
+                            cwd=work,
+                        )
+                        output_lines = completed.stdout.decode(
+                            "utf-8", "replace"
+                        ).splitlines()
+                        actual_unix: list[object] = []
+                        parse_ok = len(output_lines) == 2
+                        if parse_ok:
+                            for output_line in output_lines:
+                                try:
+                                    parsed = json.loads(output_line)
+                                except ValueError:
+                                    parse_ok = False
+                                    break
+                                if not isinstance(parsed, list):
+                                    parse_ok = False
+                                    break
+                                actual_unix.append(parsed)
+                        if (
+                            completed.returncode != 0
+                            or not parse_ok
+                            or actual_unix != [unix_values, unix_values]
+                        ):
+                            fail(
+                                f"render powershell {mode_name} Unix ./cmd path via {label} [{mode_label}]",
+                                f"rc={completed.returncode} parse_ok={parse_ok} "
+                                f"stdout={completed.stdout[:500]!r} stderr={completed.stderr[:300]!r}",
+                            )
+                        else:
+                            print(
+                                f"OK   [render powershell {mode_name} Unix ./cmd path via {label} [{mode_label}]]"
+                            )
 
         # 4b. Checked CLI rendering rejects known injection boundaries.
         if os.name == "nt":
@@ -1020,7 +1309,7 @@ def main(argv: list[str] | None = None) -> int:
                 ("@foo.cmd", "PROGRAM_ATFOO", "@foo"),
             ]
             for name, marker, _program in cmd_programs:
-                with open(os.path.join(fake_bin, name), "w", encoding="ascii", newline="\r\n") as handle:
+                with open(os.path.join(fake_bin, name), "w", encoding="ascii", newline="") as handle:
                     handle.write(f"@echo {marker} %1\r\n")
             direct_env = os.environ.copy()
             direct_env["PATH"] = fake_bin + os.pathsep + direct_env.get("PATH", "")
@@ -1045,9 +1334,9 @@ def main(argv: list[str] | None = None) -> int:
             # and would execute the decoy `sub.cmd` instead.
             rel_dir = os.path.join(work, "sub")
             os.makedirs(rel_dir, exist_ok=True)
-            with open(os.path.join(work, "sub.cmd"), "w", encoding="ascii", newline="\r\n") as handle:
+            with open(os.path.join(work, "sub.cmd"), "w", encoding="ascii", newline="") as handle:
                 handle.write("@echo DECOY_SUB %*\r\n")
-            with open(os.path.join(rel_dir, "tool.cmd"), "w", encoding="ascii", newline="\r\n") as handle:
+            with open(os.path.join(rel_dir, "tool.cmd"), "w", encoding="ascii", newline="") as handle:
                 handle.write("@echo REAL_TOOL %*\r\n")
             rel_rendered = render_with_cli("cmd", ["sub/tool.cmd", "ARG"])
             for label, runner in [
@@ -1138,7 +1427,7 @@ def main(argv: list[str] | None = None) -> int:
             # current directory's `~` folder, not fail with CommandNotFound.
             tilde_prog_dir = os.path.join(work, "~")
             os.makedirs(tilde_prog_dir, exist_ok=True)
-            with open(os.path.join(tilde_prog_dir, "tool.cmd"), "w", encoding="ascii", newline="\r\n") as handle:
+            with open(os.path.join(tilde_prog_dir, "tool.cmd"), "w", encoding="ascii", newline="") as handle:
                 handle.write("@echo TILDE_PROG %1\r\n")
             for label, ps_exe in powershells:
                 for native in (False, True):

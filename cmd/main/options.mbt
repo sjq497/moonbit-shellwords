@@ -218,7 +218,7 @@ fn parse_flags(rest : Array[String]) -> Result[Parsed, String] {
       i = i + 1
     } else if looks_like_option(token) {
       return Err(
-        "unknown option: \{json_escape(token)} (put data that starts with `-` after `--`)",
+        "unknown option: \{diagnostic_escape(token)} (put data that starts with `-` after `--`)",
       )
     } else {
       // Options end at the first positional, like getopt: everything after it

@@ -1,6 +1,16 @@
 // cmd.exe / batch quoting and raw CreateProcess quoting rules (pure String -> String).
 
 ///|
+/// Characters that tokenize a `cmd.exe` command line like whitespace.
+///
+/// Besides space and tab, cmd.exe splits unquoted words at `;`, `,` and `=`.
+/// `cmd_needs_quotes` and the PowerShell PATHEXT runtime guard share this
+/// predicate so the two cmd-safety classifications cannot drift apart.
+fn is_cmd_token_delimiter(c : Char) -> Bool {
+  c == ' ' || c == '\t' || c == ';' || c == ',' || c == '='
+}
+
+///|
 /// Characters that `cmd.exe` treats as syntax or token delimiters unless the
 /// whole word is quoted.
 ///
@@ -10,20 +20,8 @@
 /// caret escapes; callers must disable delayed expansion for literal `!`.
 fn cmd_needs_quotes(c : Char) -> Bool {
   match c {
-    ' '
-    | '\t'
-    | '"'
-    | '&'
-    | '|'
-    | '<'
-    | '>'
-    | '^'
-    | '('
-    | ')'
-    | ';'
-    | ','
-    | '=' => true
-    _ => c == '\n' || c == '\r'
+    '"' | '&' | '|' | '<' | '>' | '^' | '(' | ')' => true
+    _ => is_cmd_token_delimiter(c) || c == '\n' || c == '\r'
   }
 }
 

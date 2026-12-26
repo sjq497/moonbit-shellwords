@@ -78,22 +78,63 @@ def write_dump_script() -> str:
     return handle.name
 
 
-def run_cmd(quoted_args: list[str], dump_script: str, redirect: str | None = None):
-    """Run quoted argument fragments through ``cmd.exe /c``."""
+def cmd_quote_prefix_token(value: str) -> str:
+    """Quote a program/redirect path for cmd.exe without the library under test.
+
+    ``subprocess.list2cmdline`` implements only MSVCRT quoting and leaves cmd
+    metacharacters such as ``&`` active, so a valid TEMP/interpreter path like
+    ``C:\\Users\\A&B\\Temp`` breaks the oracle before the tested argument is
+    even parsed. This independent helper keeps ordinary paths compact and uses
+    cmd's caret layer (caret-escaped structural quotes plus caret-escaped syntax
+    characters and ``%``) for paths containing cmd syntax, whitespace or token
+    delimiters. Windows program paths cannot contain ASCII double quotes.
+    """
+    if '"' in value:
+        raise ValueError("cmd program/redirect paths cannot contain double quotes")
+    if value == "":
+        return '^"^"'
+    syntax = set(' \t&|<>^();,=%')
+    if not any(char in syntax for char in value):
+        return value
+    out = ['^"']
+    for char in value:
+        if char in syntax:
+            out.append("^")
+        out.append(char)
+    out.append('^"')
+    return "".join(out)
+
+
+def run_cmd(
+    quoted_args: list[str],
+    dump_script: str,
+    redirect: str | None = None,
+    cwd: str | None = None,
+):
+    """Run quoted argument fragments through ``cmd.exe /c``.
+
+    ``dump_script`` should be relative to ``cwd`` (the caller's ``cmd_roundtrip``
+    passes its basename) so a TEMP path containing ``&`` never appears raw in
+    the command line.
+    """
     inner = (
-        subprocess.list2cmdline([sys.executable, dump_script])
+        cmd_quote_prefix_token(sys.executable)
+        + " "
+        + subprocess.list2cmdline([dump_script])
         + " "
         + " ".join(quoted_args)
     )
     if redirect is not None:
-        inner += " > " + subprocess.list2cmdline([redirect])
+        inner += " > " + cmd_quote_prefix_token(redirect)
     # `cmd /d /c ""prog" args"` disables AutoRun registry commands (which can
     # otherwise pollute the oracle) and is the documented form that survives a
     # quoted executable path; a bare `cmd /c "..."` would strip the quotes and
     # hand the metacharacters back to cmd's parser.
     command_line = 'cmd.exe /d /c "' + inner + '"'
     try:
-        return subprocess.run(command_line, capture_output=True, timeout=60)
+        return subprocess.run(
+            command_line, cwd=cwd, capture_output=True, timeout=60
+        )
     except subprocess.TimeoutExpired:
         sys.stderr.write("cmd.exe timed out after 60s\n")
         return None
@@ -103,7 +144,13 @@ def cmd_roundtrip(
     quoted_args: list[str], dump_script: str, redirect: str | None = None
 ) -> list[str] | None:
     """Return the argv a real cmd.exe handed to the dump script."""
-    completed = run_cmd(quoted_args, dump_script, redirect)
+    dump_path = os.path.abspath(dump_script)
+    completed = run_cmd(
+        quoted_args,
+        os.path.basename(dump_path),
+        redirect,
+        cwd=os.path.dirname(dump_path),
+    )
     if completed is None:
         return None
     if completed.returncode != 0:
@@ -114,6 +161,28 @@ def cmd_roundtrip(
     except ValueError:
         sys.stderr.write(completed.stdout.decode("utf-8", "replace"))
         return None
+
+
+def redirect_failure_message(
+    completed, redirected: list[str] | None, value: str
+) -> str | None:
+    """Describe a failed redirect roundtrip, tolerating a timeout (None)."""
+    if completed is None:
+        return (
+            f"CMD REDIRECT TIMEOUT/MISSING {value!r}: "
+            "cmd.exe timed out or did not return"
+        )
+    if (
+        completed.returncode != 0
+        or completed.stdout.strip()
+        or redirected != [value]
+    ):
+        return (
+            f"CMD REDIRECT MISMATCH {value!r}: "
+            f"stdout={completed.stdout!r} file={redirected!r} "
+            f"stderr={completed.stderr[:200]!r}"
+        )
+    return None
 
 
 def cleanup_temps(script: str | None, directory: str | None) -> None:
@@ -203,17 +272,12 @@ def main() -> int:
                         redirected = json.load(handle)
                 except (OSError, ValueError):
                     pass
-                if (
-                    completed is None
-                    or completed.returncode != 0
-                    or completed.stdout.strip()
-                    or redirected != [value]
-                ):
+                redirect_error = redirect_failure_message(
+                    completed, redirected, value
+                )
+                if redirect_error is not None:
                     failures += 1
-                    print(
-                        f"CMD REDIRECT MISMATCH {value!r}: "
-                        f"stdout={completed.stdout!r} file={redirected!r}"
-                    )
+                    print(redirect_error)
     finally:
         cleanup_temps(dump_script, redirect_dir)
 

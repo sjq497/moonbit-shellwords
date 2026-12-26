@@ -83,7 +83,7 @@ fn supported_target_selectors(include_auto : Bool) -> String {
 
 ///|
 fn unknown_shell_error(selector : String, include_auto : Bool) -> String {
-  "unknown shell: \{json_escape(selector)} (expected \{supported_target_selectors(include_auto)})"
+  "unknown shell: \{diagnostic_escape(selector)} (expected \{supported_target_selectors(include_auto)})"
 }
 
 ///|
@@ -205,6 +205,6 @@ fn resolve_command_target(
       }
       Ok(Some(target))
     }
-    _ => Err("unknown subcommand: " + json_escape(command))
+    _ => Err("unknown subcommand: " + diagnostic_escape(command))
   }
 }

@@ -370,6 +370,42 @@ pub fn all_profiles() -> Array[ShellProfile] {
 }
 
 ///|
+/// Build the terminal-specific setup line that assigns `SHELLWORDS_SHELL` to
+/// `name` for a quoting family. `name` always comes from canonical family or
+/// profile names, so no extra selector quoting is needed.
+fn init_shellwords_env_line(family : Shell, name : String) -> String {
+  match family {
+    Posix => "export SHELLWORDS_SHELL='" + name + "'"
+    Fish => "set -gx SHELLWORDS_SHELL " + name
+    Cmd => "set SHELLWORDS_SHELL=" + name
+    PowerShell => "$env:SHELLWORDS_SHELL = '" + name + "'"
+  }
+}
+
+///|
+/// Terminal setup line for a concrete profile (for example
+/// `export SHELLWORDS_SHELL='zsh'`, `set -gx SHELLWORDS_SHELL fish`,
+/// `set SHELLWORDS_SHELL=cmd`, or `$env:SHELLWORDS_SHELL = 'pwsh7'`).
+///
+/// Evaluate the line in an interactive shell or add it to the shell profile
+/// so a later `--shell auto` resolves the explicit `SHELLWORDS_SHELL` target.
+/// This keeps per-terminal setup in the same profile registry as names and
+/// capabilities, so every supported shell (`bash`/`zsh`/`ksh`/`mksh`/Git
+/// Bash/MSYS2, Fish, cmd.exe, PowerShell 5.1 and PowerShell 7+) gets a setup
+/// line without CLI-side family switches.
+pub fn ShellProfile::init_shellwords_env(self : ShellProfile) -> String {
+  init_shellwords_env_line(self.family(), self.name())
+}
+
+///|
+/// Terminal setup line for a family-only selector (`posix`, `fish`, `cmd`,
+/// `powershell`). See [`ShellProfile::init_shellwords_env`] for a concrete
+/// profile.
+pub fn Shell::init_shellwords_env(self : Shell) -> String {
+  init_shellwords_env_line(self, self.name())
+}
+
+///|
 /// Whether `text` contains a `/` or `\` path separator.
 fn has_path_separator(text : String) -> Bool {
   for c in text {
@@ -492,7 +528,12 @@ pub fn Shell::join_args(self : Shell, args : Array[String]) -> String {
 /// Checked version of `join`: reject U+0000 in the program or any argument
 /// before rendering an operating-system command line. For `Cmd`, CR/LF in any
 /// argument is also rejected with `CmdLineBreak` because cmd.exe treats it as
-/// a command separator even inside quotes.
+/// a command separator even inside quotes. For `PowerShell`, a statically
+/// cmd-reparsed program (a bare name or Windows-style path naming
+/// `.cmd`/`.bat`/`cmd.exe`; POSIX-style slash paths use the host-aware runtime
+/// guard) additionally rejects `%` in the program path and line separators in
+/// the program/arguments with `PowerShellNativeUnsupported`, so checked joining
+/// never returns a fail-closed notice as if it were a usable command.
 pub fn Shell::try_join(
   self : Shell,
   args : Array[String],
@@ -500,6 +541,18 @@ pub fn Shell::try_join(
   match check_argv(args) {
     Err(error) => Err(error)
     Ok(_) => {
+      if self == PowerShell && args.length() > 0 {
+        let rest : Array[String] = []
+        let mut i = 1
+        while i < args.length() {
+          rest.push(args[i])
+          i = i + 1
+        }
+        match check_powershell_language_cmd_target(args[0], rest) {
+          Err(error) => return Err(error)
+          Ok(_) => ()
+        }
+      }
       if self == Cmd {
         for arg in args {
           if contains_cmd_line_break(arg) {

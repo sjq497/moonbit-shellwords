@@ -418,6 +418,27 @@ test "cli: diagnostics escape control characters from user input" {
     bad_subcommand.stderr,
     "shellwords: unknown subcommand: bad\\nINJECT",
   )
+  // Unicode line/paragraph separators and C1 controls must not break the
+  // one-line diagnostic or inject terminal control sequences.
+  let unicode_bad = run_text(
+    ["quote", "--shell", "bad\u{85}x\u{2028}y\u{2029}z", "a"],
+    env,
+  )
+  assert_eq(unicode_bad.exit_code, 1)
+  assert_true(
+    unicode_bad.stderr.contains("unknown shell: bad\\u0085x\\u2028y\\u2029z"),
+  )
+  assert_eq(unicode_bad.stderr.contains("\u{85}"), false)
+  assert_eq(unicode_bad.stderr.contains("\u{2028}"), false)
+  assert_eq(unicode_bad.stderr.contains("\u{2029}"), false)
+  // Human diagnostics keep ordinary Windows path backslashes single instead
+  // of JSON-doubling them.
+  let path_bad = run_text(["quote", "--shell", "C:\\bad\\nu.exe", "a"], env)
+  assert_eq(path_bad.exit_code, 1)
+  assert_true(path_bad.stderr.contains("unknown shell: C:\\bad\\nu.exe"))
+  assert_eq(path_bad.stderr.contains("C:\\\\bad"), false)
+  assert_eq(diagnostic_escape("a\tb\u{1b}c\u{9b}"), "a\\tb\\u001bc\\u009b")
+  assert_eq(diagnostic_escape("q\"b\\c"), "q\"b\\c")
 }
 
 ///|
@@ -481,6 +502,8 @@ test "cli: json helpers quote, escape and nest" {
   assert_eq(json_escape("q\"b\\c"), "q\\\"b\\\\c")
   assert_eq(hex_pair(0), "00")
   assert_eq(hex_pair(0x1f), "1f")
+  assert_eq(hex_pair(0x20), "20")
+  assert_eq(hex_pair(0xff), "ff")
 }
 
 ///|
@@ -778,7 +801,10 @@ test "cli: JSON output paths" {
     ] {
     let rejected = run_text(args, env)
     assert_eq(rejected.exit_code, 1)
-    assert_true(rejected.stderr.has_prefix("shellwords: U+001A"))
+    assert_eq(
+      rejected.stderr,
+      "shellwords: \{cmd_ctrl_z_message} (target: cmd)",
+    )
   }
   let join_posix_ctrlz = run_text(
     ["join", "--shell", "posix", "--", "echo", "x\u{1a}echo PWNED"],
@@ -931,6 +957,43 @@ test "cli: render uses strict modes and cmd program position is injection-safe" 
     env,
   )
   assert_eq(ps_native_program_newline.exit_code, 1)
+  // Checked language/join paths reject the same static cmd-target inputs
+  // instead of printing a fail-closed notice with exit code 0.
+  let ps_language_cmd_newline = run_text(
+    ["render", "--shell", "pwsh7", "--", "tool.cmd", "a\nb"],
+    env,
+  )
+  assert_eq(ps_language_cmd_newline.exit_code, 1)
+  assert_true(
+    ps_language_cmd_newline.stderr.has_prefix(
+      "shellwords: input is outside the PowerShell native portability boundary",
+    ),
+  )
+  assert_true(ps_language_cmd_newline.stderr.has_suffix("(target: pwsh7)"))
+  let ps_language_cmd_percent = run_text(
+    [
+      "render", "--shell", "powershell5", "--redirect", "out.txt", "--", "C:\\Temp\\%PATH%.cmd",
+      "x",
+    ],
+    env,
+  )
+  assert_eq(ps_language_cmd_percent.exit_code, 1)
+  assert_true(
+    ps_language_cmd_percent.stderr.has_suffix("(target: powershell5)"),
+  )
+  let ps_join_cmd_newline = run_text(
+    ["join", "--shell", "pwsh7", "--", "tool.cmd", "a\nb"],
+    env,
+  )
+  assert_eq(ps_join_cmd_newline.exit_code, 1)
+  assert_true(ps_join_cmd_newline.stderr.has_suffix("(target: pwsh7)"))
+  let ps_language_guard = run_text(
+    ["render", "--shell", "pwsh7", "--", "marker", "a=b"],
+    env,
+  )
+  assert_eq(ps_language_guard.exit_code, 0)
+  assert_true(ps_language_guard.stdout.has_prefix(". { if (& {"))
+  assert_true(ps_language_guard.stdout.contains("GetCommand('marker'"))
   let newline = run_text(
     ["render", "--shell", "cmd", "--", "echo", "a\n echo PWNED"],
     env,
@@ -992,7 +1055,7 @@ test "cli: targets retain profile metadata and help is registry-driven" {
   assert_eq(run_text(["quote", "--shell", "fish", "a b"], env).stdout, "'a b'")
   assert_eq(
     run_text(["render", "--shell", "fish", "--", "if", "x"], env).stdout,
-    "env 'if' x",
+    "command env 'if' x",
   )
   match resolve_selector_text("nu", env) {
     Err(message) =>
@@ -1136,7 +1199,7 @@ test "cli: --shell auto uses explicit SHELLWORDS_SHELL only" {
     test_env([("SHELLWORDS_SHELL", " fish ")]),
   )
   assert_eq(fish.exit_code, 0)
-  assert_eq(fish.stdout, "env 'if' 'a b'")
+  assert_eq(fish.stdout, "command env 'if' 'a b'")
   let native = run_text(
     ["render", "--shell", "auto", "--native", "python", "-c", "print(1)"],
     test_env([("SHELLWORDS_SHELL", "pwsh7")]),
@@ -1218,8 +1281,12 @@ test "cli: --shell auto uses explicit SHELLWORDS_SHELL only" {
 test "cli: init prints terminal-specific setup lines" {
   let env = test_env([])
   let cases : Array[(String, String)] = [
-    ("zsh", "export SHELLWORDS_SHELL='zsh'"),
+    ("sh", "export SHELLWORDS_SHELL='sh'"),
     ("bash", "export SHELLWORDS_SHELL='bash'"),
+    ("dash", "export SHELLWORDS_SHELL='dash'"),
+    ("zsh", "export SHELLWORDS_SHELL='zsh'"),
+    ("ksh", "export SHELLWORDS_SHELL='ksh'"),
+    ("mksh", "export SHELLWORDS_SHELL='mksh'"),
     ("git-bash", "export SHELLWORDS_SHELL='git-bash'"),
     ("msys2", "export SHELLWORDS_SHELL='msys2'"),
     ("posix", "export SHELLWORDS_SHELL='posix'"),
@@ -1237,6 +1304,16 @@ test "cli: init prints terminal-specific setup lines" {
     let result = run_text(["init", "--shell", selector], env)
     assert_eq(result.exit_code, 0)
     assert_eq(result.stdout, expected)
+    // The printed value must round-trip through the explicit auto path.
+    let auto_quote = run_text(
+      ["quote", "--shell", "auto", "a b"],
+      test_env([("SHELLWORDS_SHELL", selector)]),
+    )
+    assert_eq(auto_quote.exit_code, 0)
+    assert_eq(
+      auto_quote.stdout == "'a b'" || auto_quote.stdout == "\"a b\"",
+      true,
+    )
   }
   let from_env = run_text(["init"], test_env([("SHELLWORDS_SHELL", "zsh")]))
   assert_eq(from_env.exit_code, 0)

@@ -87,14 +87,15 @@ test "shell: quote and join dispatch" {
     @shellwords.Shell::Fish.join(["git", "status", "a b"]),
     "git status 'a b'",
   )
-  // Fish keywords are routed through `env` so an external program with that
-  // name is not mistaken for Fish syntax even though quoting alone does not
-  // suppress keyword recognition in Fish.
-  assert_eq(@shellwords.Shell::Fish.join(["if", "x"]), "env 'if' x")
+  // Fish keywords are routed through `command env` so an external program with
+  // that name is not mistaken for Fish syntax even though quoting alone does
+  // not suppress keyword recognition in Fish, and a user-defined `env`
+  // function cannot intercept the external launcher.
+  assert_eq(@shellwords.Shell::Fish.join(["if", "x"]), "command env 'if' x")
   // Quoting does not stop Fish from treating `!` as the negation keyword.
   assert_eq(
     @shellwords.Shell::Fish.join(["!", "echo", "PWNED"]),
-    "env '!' echo PWNED",
+    "command env '!' echo PWNED",
   )
   // Fish 4 accepts `NAME=value command`; an assignment-shaped program word
   // must be quoted so it is not consumed as an assignment prefix.
@@ -104,18 +105,33 @@ test "shell: quote and join dispatch" {
   )
   // Code-executing Fish builtins must not source/evaluate arguments supplied
   // through the argv renderer.
-  assert_eq(@shellwords.Shell::Fish.join([".", "pwn.fish"]), "env '.' pwn.fish")
+  assert_eq(
+    @shellwords.Shell::Fish.join([".", "pwn.fish"]),
+    "command env '.' pwn.fish",
+  )
   assert_eq(
     @shellwords.Shell::Fish.join(["source", "pwn.fish"]),
-    "env 'source' pwn.fish",
+    "command env 'source' pwn.fish",
   )
   assert_eq(
     @shellwords.Shell::Fish.join(["eval", "echo PWNED"]),
-    "env 'eval' 'echo PWNED'",
+    "command env 'eval' 'echo PWNED'",
   )
   assert_eq(
     @shellwords.Shell::Fish.join(["time", "--version"]),
-    "env 'time' --version",
+    "command env 'time' --version",
+  )
+  // Fish 4 preloads compatibility shims for `trap` and `alias` that build and
+  // source a function from argument text. They must be forced external too.
+  assert_eq(
+    @shellwords.Shell::Fish.join(["trap", "touch PWNED", "EXIT"]),
+    "command env 'trap' 'touch PWNED' EXIT",
+  )
+  assert_eq(
+    @shellwords.Shell::Fish.join([
+      "alias", "x; end; touch PWNED; function y", "true",
+    ]),
+    "command env 'alias' 'x; end; touch PWNED; function y' true",
   )
   assert_eq(@shellwords.Shell::Fish.join_args(["if", "a b"]), "if 'a b'")
 }
@@ -617,11 +633,11 @@ test "command: Fish rendering and checked modes" {
     @shellwords.Command::new("time")
     .arg("--version")
     .render(@shellwords.Shell::Fish),
-    "env 'time' --version",
+    "command env 'time' --version",
   )
   assert_eq(
     @shellwords.Command::new("exit").arg("0").render(@shellwords.Shell::Fish),
-    "env 'exit' 0",
+    "command env 'exit' 0",
   )
   assert_eq(
     @shellwords.Shell::Fish.try_join(["git", "a\u{0}"]),
@@ -1065,4 +1081,219 @@ test "command: PowerShell native renderer covers PS5 and PS7 branches" {
     @shellwords.Command::new("py\nthon").render_powershell_native(),
     "& 'py\nthon'",
   )
+}
+
+///|
+test "command: PowerShell runtime guard covers PATHEXT delimiters and no-arg percent" {
+  // cmd.exe tokenizes unquoted `;`, `,` and `=` even when PowerShell's normal
+  // argument passer leaves them bare. Extensionless programs may resolve to a
+  // `.cmd` via PATHEXT, so all three must trigger the runtime guard.
+  for value in ["a;b", "a,b", "a=b", "--flag=value", "a\tb"] {
+    let lang = @shellwords.Command::new("pathext-marker")
+      .arg(value)
+      .render(@shellwords.Shell::PowerShell)
+    assert_true(lang.has_prefix(". { if (& { "))
+    assert_true(lang.contains("GetCommand('pathext-marker'"))
+    assert_true(lang.contains("$PSNativeCommandArgumentPassing = 'Windows'"))
+    assert_true(lang.contains("'\"" + value + "\"'"))
+    let native = @shellwords.Command::new("pathext-marker")
+      .arg(value)
+      .render_powershell_native()
+    assert_true(native.contains("GetCommand('pathext-marker'"))
+    assert_true(native.contains("$PSNativeCommandArgumentPassing = 'Windows'"))
+    assert_true(native.contains("'\"" + value + "\"'"))
+  }
+  // Even without arguments, `%` in an extensionless program name must use the
+  // runtime guard in language mode: a PATHEXT-resolved .cmd target would let
+  // cmd.exe expand the percent expression and run a different file.
+  let percent = @shellwords.Command::new("marker%FOO%").render(
+    @shellwords.Shell::PowerShell,
+  )
+  assert_true(percent.has_prefix(". { if (& { "))
+  assert_true(percent.contains("GetCommand('marker%FOO%'"))
+  assert_true(percent.contains("shellwords: % is not representable"))
+  // The language guard is dot-sourced so stateful cmdlets keep the caller's
+  // scope; the resolver and cmd preference live in nested child scopes.
+  let set_var = @shellwords.Command::new("Set-Variable")
+    .arg("sw_x")
+    .arg("a=b")
+    .render(@shellwords.Shell::PowerShell)
+  assert_true(set_var.has_prefix(". { if (& { "))
+  assert_true(
+    set_var.contains(
+      "else { if ($MyInvocation.ExpectingInput) { $input | & 'Set-Variable' sw_x 'a=b' } else { & 'Set-Variable' sw_x 'a=b' } } }",
+    ),
+  )
+}
+
+///|
+test "command: PowerShell trailing-whitespace cmd names are cmd-reparsed targets" {
+  // PowerShell resolves `cmd.exe `, `cmd ` and non-breaking-space variants to
+  // the real cmd.exe. Treating them as ordinary .exe targets previously let
+  // `&` escape into a second cmd command, so every variant must take the
+  // statically cmd-safe branch in both language and native mode.
+  for
+    program in [
+      "cmd.exe ", "cmd.exe  ", "cmd ", "cmd.exe\u{00A0}", "cmd.exe\u{3000}", "C:\\Windows\\System32\\cmd.exe ",
+    ] {
+    let cmd = @shellwords.Command::new(program).arg("x&echo.>pwned.txt")
+    let lang = cmd.render(@shellwords.Shell::PowerShell)
+    assert_true(lang.has_prefix("& { "))
+    assert_true(lang.contains("$PSNativeCommandArgumentPassing = 'Windows'"))
+    assert_true(lang.contains("'\"x&echo.>pwned.txt\"'"))
+    assert_eq(lang.contains("'x&echo.>pwned.txt'"), false)
+    assert_true(
+      cmd.try_render_mode(
+        @shellwords.Shell::PowerShell,
+        @shellwords.RenderMode::Language,
+      )
+      is Ok(_),
+    )
+    let native = cmd.render_powershell_native()
+    assert_eq(native.contains("Invoke-Expression"), false)
+    assert_true(native.contains("$PSNativeCommandArgumentPassing = 'Windows'"))
+    assert_eq(native.contains("'x&echo.>pwned.txt'"), false)
+    assert_true(
+      cmd.try_render_mode(
+        @shellwords.Shell::PowerShell,
+        @shellwords.RenderMode::Native,
+      )
+      is Ok(_),
+    )
+  }
+  // The runtime guard's resolved-target test also recognises a PATH/alias
+  // resolution to cmd.exe, not only `.cmd`/`.bat` applications.
+  let guessed = @shellwords.Command::new("mycmd")
+    .arg("x&echo.>pwned.txt")
+    .render(@shellwords.Shell::PowerShell)
+  assert_true(guessed.contains("(\\\\|^)(cmd|cmd\\.exe|cmd\\.com)$"))
+}
+
+///|
+test "command: checked PowerShell language and join reject cmd-target notices" {
+  let line_break = @shellwords.Command::new("C:\\Temp\\tool.cmd").arg("a\nb")
+  let program_break = @shellwords.Command::new("a\nb.cmd").arg("x")
+  let percent_program = @shellwords.Command::new("C:\\Temp\\%PATH%.cmd").arg(
+    "x",
+  )
+  for cmd in [line_break, program_break, percent_program] {
+    assert_eq(
+      cmd.try_render_mode(
+        @shellwords.Shell::PowerShell,
+        @shellwords.RenderMode::Language,
+      ),
+      Err(@shellwords.PowerShellNativeUnsupported),
+    )
+    assert_eq(
+      cmd.try_render_mode(
+        @shellwords.Shell::PowerShell,
+        @shellwords.RenderMode::Language,
+        redirect="out.txt",
+      ),
+      Err(@shellwords.PowerShellNativeUnsupported),
+    )
+    assert_eq(
+      cmd.try_render_profile(
+        @shellwords.ShellProfile::Pwsh7,
+        @shellwords.RenderMode::Language,
+        redirect="out.txt",
+      ),
+      Err(@shellwords.PowerShellNativeUnsupported),
+    )
+  }
+  assert_eq(
+    @shellwords.Shell::PowerShell.try_join(["C:\\Temp\\tool.cmd", "a\nb"]),
+    Err(@shellwords.PowerShellNativeUnsupported),
+  )
+  assert_eq(
+    @shellwords.Shell::PowerShell.try_join(["C:\\Temp\\%PATH%.cmd", "x"]),
+    Err(@shellwords.PowerShellNativeUnsupported),
+  )
+  // Non-cmd PowerShell programs may still carry line separators in a
+  // single-quoted literal.
+  assert_true(
+    @shellwords.Shell::PowerShell.try_join(["__probe", "a\nb"]) is Ok(_),
+  )
+  // Unchecked language/native rendering keeps the harmless literal, and a
+  // redirection is never appended to that literal (which would turn it into a
+  // file-writing pipeline if evaluated).
+  let notice = "'shellwords: CR/LF is not representable in a cmd.exe command line'"
+  assert_eq(
+    line_break.render_redirect(@shellwords.Shell::PowerShell, "out.txt"),
+    notice,
+  )
+  assert_eq(
+    program_break.render_redirect(@shellwords.Shell::PowerShell, "out.txt"),
+    notice,
+  )
+  assert_eq(
+    percent_program.render_redirect(@shellwords.Shell::PowerShell, "out.txt"),
+    "'shellwords: % is not representable in a PowerShell cmd-target program path'",
+  )
+}
+
+///|
+test "command: mode capability errors take priority in both checked entry points" {
+  let nul = @shellwords.Command::new("echo").arg("a\u{0}b")
+  let expected = Err(
+    @shellwords.RenderError::UnsupportedMode(
+      @shellwords.RenderMode::Batch,
+      @shellwords.Shell::Posix,
+    ),
+  )
+  assert_eq(
+    nul.try_render_mode(@shellwords.Shell::Posix, @shellwords.RenderMode::Batch),
+    expected,
+  )
+  assert_eq(
+    nul.try_render_profile(
+      @shellwords.ShellProfile::Bash,
+      @shellwords.RenderMode::Batch,
+    ),
+    expected,
+  )
+}
+
+///|
+test "command: POSIX-style cmd paths defer to the platform-aware runtime guard" {
+  // Forward-slash paths are ordinary executables on Unix-like pwsh hosts
+  // (`./cmd`, `./tool.cmd`) and can also resolve through PATHEXT on Windows.
+  // They therefore use the host-aware runtime guard instead of the static
+  // Windows-cmd branch, keeping the literal normal invocation on Unix.
+  for
+    program in [
+      "./cmd", "./tool.cmd", "sub/tool.cmd", "/usr/local/bin/tool.bat",
+    ] {
+    let lang = @shellwords.Command::new(program)
+      .arg("a&b")
+      .render(@shellwords.Shell::PowerShell)
+    assert_true(lang.has_prefix(". { if (& {"))
+    assert_true(lang.contains("$IsWindows"))
+    assert_true(lang.contains("& '" + program + "' 'a&b'"))
+    assert_true(lang.contains("'\"" + "a&b" + "\"'"))
+    let native = @shellwords.Command::new(program)
+      .arg("a&b")
+      .render_powershell_native()
+    assert_true(native.contains("$IsWindows"))
+    assert_true(native.contains("'\"a&b\"'"))
+    assert_true(native.contains("& '" + program + "' 'a&b'"))
+    // Language mode cannot know the runtime host, but the generated guard is
+    // safe on both: Unix takes the normal branch, Windows fails closed in the
+    // cmd branch for line separators.
+    let newline = @shellwords.Command::new(program).arg("a\nb")
+    let generated = newline
+      .try_render_mode(
+        @shellwords.Shell::PowerShell,
+        @shellwords.RenderMode::Language,
+      )
+      .unwrap()
+    assert_true(generated.contains("shellwords: CR/LF is not representable"))
+    assert_true(generated.contains("'a\nb'"))
+  }
+  // A Windows drive prefix stays statically classified as a cmd target.
+  let drive = @shellwords.Command::new("C:/Temp/tool.cmd")
+    .arg("a&b")
+    .render(@shellwords.Shell::PowerShell)
+  assert_true(drive.has_prefix("& { "))
+  assert_eq(drive.contains("GetCommand("), false)
 }

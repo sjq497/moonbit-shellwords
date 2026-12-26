@@ -5,7 +5,8 @@ Checks:
 * ``moon.mod`` version, package name, repository URL, README, license and
   description metadata
 * README installation snippet inside a ``moonbit`` fenced block
-  (``import { "sjq497/shellwords@<version>" }``)
+  (``import { "sjq497/shellwords@<version>" }``) and README
+  ``check_release.py --tag v<version>`` examples
 * top CHANGELOG entry (``## [<version>] - ...``)
 * optional ``--tag`` (must be ``v<version>``)
 * optional ``--ref`` (tag refs must equal ``v<version>``; branch refs and
@@ -17,9 +18,9 @@ Checks:
 
 Usage:
     python scripts/check_release.py
-    python scripts/check_release.py --tag v0.8.0
+    python scripts/check_release.py --tag v0.9.0
     python scripts/check_release.py --ref "$GITHUB_REF"
-    python scripts/check_release.py --tag v0.8.0 --require-tag-at-head --require-clean
+    python scripts/check_release.py --tag v0.9.0 --require-tag-at-head --require-clean
 """
 
 from __future__ import annotations
@@ -35,11 +36,33 @@ INSTALL_BLOCK_RE = re.compile(
     r'```moonbit[^\n]*\n\s*import\s*\{\s*"sjq497/shellwords@([^"]+)"\s*,?\s*\}',
     re.DOTALL,
 )
+# README verification commands contain examples such as
+# `python3 scripts/check_release.py --tag v0.9.0 --require-clean`; keep those
+# pinned to the current release so version bumps cannot leave stale copies.
+TAG_EXAMPLE_RE = re.compile(
+    r"check_release\.py[^\n]*?--tag\s+v([0-9][A-Za-z0-9._+-]*)"
+)
 
 
 def read_text(name: str) -> str:
     with open(os.path.join(ROOT, name), encoding="utf-8") as handle:
         return handle.read()
+
+
+def git_environment() -> dict[str, str]:
+    """Return a copy of the process environment without Git override variables.
+
+    ``GIT_DIR``, ``GIT_WORK_TREE``, ``GIT_INDEX_FILE`` and friends redirect
+    every ``git -C ROOT`` command to another repository/index or inject config,
+    which could make ``--require-clean``/``--require-tag-at-head`` inspect a
+    decoy tree instead of the release checkout. Strip every ``GIT_*`` override
+    so the checks always see the repository at ``ROOT`` with normal discovery.
+    """
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if not key.upper().startswith("GIT_")
+    }
 
 
 def check_clean_worktree(root: str) -> list[str]:
@@ -52,6 +75,7 @@ def check_clean_worktree(root: str) -> list[str]:
             encoding="utf-8",
             errors="replace",
             timeout=30,
+            env=git_environment(),
         )
     except (OSError, subprocess.TimeoutExpired) as error:
         return [f"cannot run git status for --require-clean: {error}"]
@@ -80,6 +104,7 @@ def git_run(root: str, *args: str) -> subprocess.CompletedProcess[str] | None:
             encoding="utf-8",
             errors="replace",
             timeout=30,
+            env=git_environment(),
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -190,6 +215,12 @@ def main(argv: list[str] | None = None) -> int:
         failures.append(
             "README.md moonbit install block version(s) "
             f"{install_versions!r} do not match moon.mod {version!r}"
+        )
+    tag_examples = TAG_EXAMPLE_RE.findall(readme)
+    if any(found != version for found in tag_examples):
+        failures.append(
+            "README.md check_release.py --tag example(s) "
+            f"{tag_examples!r} do not match moon.mod {version!r}"
         )
 
     changelog = read_text("CHANGELOG.md")

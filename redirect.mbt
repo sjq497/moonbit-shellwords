@@ -93,6 +93,16 @@ fn append_output_redirect(
     (contains_cmd_line_break(path) || command == cmd_line_break_rem) {
     return cmd_line_break_rem
   }
+  if shell == PowerShell &&
+    (
+      command == powershell_cmd_program_percent_notice ||
+      command == powershell_cmd_line_break_notice
+    ) {
+    // A fail-closed notice must stay inert even when a caller appends a
+    // redirect. Appending `> path` would make evaluating the notice create or
+    // overwrite a file with its text.
+    return command
+  }
   match shell {
     PowerShell => command + powershell_redirect_suffix(path)
     _ => "\{command} > \{shell.quote(path)}"

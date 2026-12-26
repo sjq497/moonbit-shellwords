@@ -89,6 +89,7 @@ pub(all) enum Shell {
   PowerShell
   Fish
 }
+pub fn Shell::init_shellwords_env(Self) -> String
 pub fn Shell::join(Self, Array[String]) -> String
 pub fn Shell::join_args(Self, Array[String]) -> String
 pub fn Shell::name(Self) -> String
@@ -114,6 +115,7 @@ pub(all) enum ShellProfile {
   Pwsh7
 }
 pub fn ShellProfile::family(Self) -> Shell
+pub fn ShellProfile::init_shellwords_env(Self) -> String
 pub fn ShellProfile::join(Self, Array[String]) -> String
 pub fn ShellProfile::join_args(Self, Array[String]) -> String
 pub fn ShellProfile::name(Self) -> String

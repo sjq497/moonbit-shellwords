@@ -4,6 +4,107 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2026-12-27
+
+### Security
+
+- PowerShell's cmd-reparse classification now trims trailing Unicode
+  whitespace before inspecting the program basename, and the runtime
+  `GetCommand` guard treats resolved `cmd.exe`/`cmd.com` applications (not only
+  `.cmd`/`.bat` files) as cmd targets. Previously `cmd.exe `, `cmd `, NBSP/full-
+  width-space variants, or an alias resolving to `cmd.exe` fell through to the
+  normal PowerShell argument branch, letting `&`/`>` in an argument execute a
+  second cmd command. All variants now use the cmd-safe branch in language and
+  native mode.
+- PowerShell cmd-reparse handling is now host-aware. POSIX-style forward-slash
+  paths such as `./cmd` and `./tool.cmd` are no longer statically classified as
+  Windows cmd targets; the runtime guard checks `$IsWindows` (or Windows
+  PowerShell major < 6), so PowerShell 7 on Linux/macOS runs those native
+  executables through the normal literal argument branch while Windows still
+  enters the cmd-safe branch when PATHEXT resolves a batch/cmd application.
+- The PATHEXT runtime guard now also triggers for cmd token delimiters
+  (`;`, `,`, `=`), tab, empty values and no-argument `%` program names. A
+  resolved `.cmd` target previously received `a=b`, `a,b` or `a;b` truncated to
+  `a` because `%1` batch forwarding tokenizes those characters. Static and
+  runtime cmd targets share one `powershell_cmd_target_notice` classifier that
+  fails closed on `%` program paths and line separators.
+- PowerShell cmd-target redirection is now applied inside the executing
+  branch. Fail-closed notices (for example a `.cmd` target with a newline
+  argument) are never followed by `>`/`Out-File`, so evaluating an unchecked
+  notice can no longer create or truncate a file. Checked `Language` rendering
+  and `Shell::try_join` reject those static cmd-target inputs with
+  `PowerShellNativeUnsupported`; CLI `render`/`join` now exit 1 instead of
+  returning a notice as a successful command.
+- The PowerShell language-mode runtime guard is dot-sourced (`. { ... }`) and
+  isolates its resolver and cmd preference in child scopes. Stateful cmdlets in
+  the normal branch (for example `Set-Variable x a=b`) keep the caller's scope,
+  no `$__sw_c` variable leaks, and pipeline input is still forwarded. As
+  documented for guarded invocations, `$?` can read true after a wrapper; use
+  `$LASTEXITCODE` for native exit status and avoid the wrapper where byte-exact
+  PowerShell 7.4+ native pipelines are required.
+- Fish program position now emits `command env '<program>' ...` for forced
+  external programs, so a user-defined function/alias named `env` cannot
+  intercept the launcher. Fish's preloaded `trap` and `alias` compatibility
+  shims (which build/source code from their argument text) are included in the
+  forced external set alongside `eval`, `source`, `.`, `exit`, and keywords.
+
+### Fixed
+
+- Checked PowerShell mode validation now agrees between
+  `Command::try_render_mode` and `Command::try_render_profile`:
+  `UnsupportedMode` is reported before NUL/line-break checks for invalid mode
+  and shell/profile combinations, matching the documented shared semantics.
+- CLI human diagnostics now use a dedicated `diagnostic_escape`: C0/C1
+  controls (including NEL and CSI), Unicode line/paragraph separators
+  (U+2028/U+2029) are escaped so hostile selectors/options cannot break the
+  one-line diagnostic, while ordinary Windows backslashes stay readable.
+  `join`'s U+001A diagnostic now includes the `(target: ...)` suffix used by
+  `quote`, `render`, and `join --all`.
+- `scripts/check_release.py` strips inherited `GIT_*` overrides before every
+  git command, so `GIT_DIR`/`GIT_WORK_TREE`/`GIT_INDEX_FILE` cannot redirect
+  `--require-clean`/`--require-tag-at-head` to a clean decoy repository. It also
+  validates README `check_release.py --tag vX.Y.Z` examples against `moon.mod`.
+- `scripts/verify_cmd_argv.py` quotes the interpreter/redirect prefix with an
+  independent cmd-aware helper and invokes the dump script by relative basename
+  from its directory, so valid TEMP/interpreter paths containing `&` work; a
+  timeout (`None`) no longer crashes the redirect-failure reporting path.
+- `scripts/shell_oracle_env.py` now normalizes version-suffixed shell names
+  (`zsh-5.9`, `bash-5.3`, `ksh93`) through `shell_family`, so shells accepted by
+  `--require` receive the same `-f`/`--noprofile --norc` startup isolation and
+  zsh `MAGIC_EQUAL_SUBST` coverage. Batch fixtures in
+  `scripts/verify_render_argv.py` now write single CRLF line endings instead of
+  CRCRLF.
+
+### Added
+
+- `ShellProfile::init_shellwords_env()` and `Shell::init_shellwords_env()`
+  generate the terminal-specific `SHELLWORDS_SHELL` setup line from the same
+  profile registry as names and capabilities. CLI `init` delegates to these
+  library methods, covering sh/bash/dash/zsh/ksh/mksh, Git Bash, MSYS2, Fish,
+  cmd.exe, Windows PowerShell 5.1, PowerShell 7+, and family selectors.
+- `scripts/verify_init.py` evaluates CLI-generated init lines in real terminals
+  and verifies `SHELLWORDS_SHELL` (sh/bash/dash/zsh/ksh/mksh/Git Bash/MSYS2/
+  Fish/cmd/PowerShell 5.1/pwsh 7+). CI runs it on Linux and Windows.
+- CLI whitebox tests cover Unicode diagnostic escaping, readable path
+  backslashes, join target suffixes, checked PowerShell rejections, guarded
+  PATHEXT language output and every `init` selector round-tripping through
+  `--shell auto`. `render_wbtest.mbt` locks fail-closed redirection behavior.
+
+### Changed
+
+- Version bumped to 0.9.0. Module tests are now 118 (92 library + 26 CLI);
+  core library line coverage remains 100%. Fish forced-program output changes
+  from `env '<program>'` to `command env '<program>'`; users asserting the old
+  literal output should update. CI `check` runs Python helper tests on all
+  three OS matrix jobs, and Linux/Windows real-shell jobs run `verify_init.py`.
+  `verify_render_argv.py` also gains PATHEXT exact-argv/newline/trailing-space
+  coverage, dot-sourced guard scope/pipeline checks, and a Unix-host `./cmd` /
+  `./tool.cmd` symlink check for PowerShell 7.
+- README/API/CI/verification documentation updated for 0.9.0, including the
+  expanded PowerShell runtime-guard character set and its scope/pipeline
+  behavior, Fish preloaded shim handling, checked language rejection, and
+  platform note that PowerShell cmd-reparse detection is Windows-oriented.
+
 ## [0.8.1] - 2026-12-24
 
 ### Fixed

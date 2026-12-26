@@ -22,7 +22,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from shell_oracle_env import clean_shell_env, shell_command  # noqa: E402
+from shell_oracle_env import clean_shell_env, shell_command, shell_family  # noqa: E402
 from verify_against_shell import CORPUS, is_wsl_launcher, quote_with_cli  # noqa: E402
 
 SHELL_NAMES = ["bash", "dash", "zsh", "ksh", "mksh", "sh"]
@@ -117,7 +117,7 @@ def shell_version(shell: str) -> str:
     report "version unknown" instead of the error text.
     """
     base = os.path.splitext(os.path.basename(shell))[0].lower()
-    if base == "dash":
+    if shell_family(shell) == "dash":
         try:
             completed = subprocess.run(
                 [shell, "-c", "printf '%s' \"${DASH_VERSION:-unknown}\""],
@@ -172,7 +172,11 @@ def missing_required_shells(
         found = False
         for shell in shells:
             base = os.path.splitext(os.path.basename(shell))[0].lower()
-            if base == wanted or base.startswith(wanted + "-"):
+            if (
+                shell_family(shell) == wanted
+                or base == wanted
+                or base.startswith(wanted + "-")
+            ):
                 found = True
                 break
         if not found:
@@ -299,8 +303,9 @@ def main(argv: list[str] | None = None) -> int:
     for shell in shells:
         env = shell_environment(shell, shells)
         base = os.path.splitext(os.path.basename(shell))[0].lower()
+        family = shell_family(shell)
         modes = [("", "")]
-        if base == "zsh":
+        if family == "zsh":
             # MAGIC_EQUAL_SUBST is commonly enabled by user zsh configuration;
             # a==ls must still arrive as one unchanged argument.
             modes.append((" [MAGIC_EQUAL_SUBST]", "setopt MAGIC_EQUAL_SUBST\n"))

@@ -64,11 +64,31 @@ def clean_powershell_env(env: dict[str, str] | None = None) -> dict[str, str]:
     return cleaned
 
 
+def shell_family(shell: str) -> str:
+    """Return the POSIX-shell family for an executable path.
+
+    Shell discovery accepts version-suffixed executable names such as
+    ``zsh-5.9`` or ``bash-5.3`` as satisfying ``--require zsh``/``bash``.
+    Startup isolation and option setup must use the same normalization, or a
+    versioned zsh would run without ``-f`` and read the user's ``.zshenv``.
+    """
+    base = os.path.splitext(os.path.basename(shell))[0].lower()
+    # Longest/most specific names first: mksh must win over ksh, and both dash
+    # and zsh must win over the final "sh" check (matching is exact or
+    # ``name-`` prefixed, so the latter is mostly defensive).
+    for name in ("mksh", "bash", "dash", "zsh", "ksh", "sh", "fish"):
+        if base == name or base.startswith(name + "-"):
+            return name
+        if name == "ksh" and base == "ksh93":
+            return "ksh"
+    return base
+
+
 def shell_command(shell: str, script: str) -> list[str]:
     """Build a startup-file-isolated command line for one POSIX shell."""
-    base = os.path.splitext(os.path.basename(shell))[0].lower()
-    if base == "bash":
+    family = shell_family(shell)
+    if family == "bash":
         return [shell, "--noprofile", "--norc", script]
-    if base == "zsh":
+    if family == "zsh":
         return [shell, "-f", script]
     return [shell, script]

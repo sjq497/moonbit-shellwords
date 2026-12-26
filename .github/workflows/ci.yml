@@ -43,6 +43,14 @@ jobs:
       - name: moon version
         run: moon version --all
 
+      - name: Python helper tests (all OS)
+        shell: bash
+        run: |
+          set -euo pipefail
+          py=python
+          command -v "$py" >/dev/null 2>&1 || py=python3
+          "$py" -m unittest discover -s scripts -p "test_*.py"
+
       - name: moon check (warnings are errors)
         run: moon check --deny-warn
 
@@ -88,6 +96,10 @@ jobs:
         if: runner.os == 'macOS'
         run: python3 scripts/verify_render_argv.py --require-posix --require-pwsh --allow-skip
 
+      - name: macOS / verify init setup lines
+        if: runner.os == 'macOS'
+        run: python3 scripts/verify_init.py --require bash,zsh,sh,powershell,pwsh7
+
   example:
     name: build and run the example
     runs-on: ubuntu-latest
@@ -99,9 +111,6 @@ jobs:
         uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
         with:
           version: latest
-
-      - name: Python helper tests
-        run: python3 -m unittest discover -s scripts -p "test_*.py"
 
       - name: moon build
         run: moon build --target all
@@ -186,6 +195,9 @@ jobs:
       - name: compare Fish quoting and rendering
         run: python3 scripts/verify_fish.py --require-fish
 
+      - name: verify init setup lines in POSIX and PowerShell terminals
+        run: python3 scripts/verify_init.py --require posix,sh,bash,dash,zsh,ksh,mksh,fish,powershell,pwsh7
+
       - name: generated table must still build
         run: moon test --target wasm
 
@@ -217,6 +229,9 @@ jobs:
 
       - name: verify command rendering, native argv and injection regressions
         run: python scripts/verify_render_argv.py --require-posix --require-pwsh --require-powershell5 --require-cmd
+
+      - name: verify init setup lines in Git Bash, cmd and PowerShell
+        run: python scripts/verify_init.py --require posix,sh,bash,dash,git-bash,cmd,powershell5,pwsh7,powershell
 
   package:
     name: package archive smoke test

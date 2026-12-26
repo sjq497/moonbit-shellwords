@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -20,6 +22,7 @@ from shell_oracle_env import (  # noqa: E402
     clean_powershell_env,
     clean_shell_env,
     shell_command,
+    shell_family,
 )
 
 
@@ -55,6 +58,23 @@ class OracleEnvTests(unittest.TestCase):
             shell_command("/bin/dash", "/tmp/x.sh"),
             ["/bin/dash", "/tmp/x.sh"],
         )
+        # Version-suffixed executable names accepted by --require must get the
+        # same startup isolation as their canonical family names.
+        self.assertEqual(shell_family("/usr/bin/zsh-5.9"), "zsh")
+        self.assertEqual(shell_family("/bin/bash-5.3"), "bash")
+        self.assertEqual(shell_family("/bin/ksh93"), "ksh")
+        self.assertEqual(
+            shell_command("/usr/bin/zsh-5.9", "/tmp/x.sh"),
+            ["/usr/bin/zsh-5.9", "-f", "/tmp/x.sh"],
+        )
+        self.assertEqual(
+            shell_command("/bin/bash-5.3", "/tmp/x.sh"),
+            ["/bin/bash-5.3", "--noprofile", "--norc", "/tmp/x.sh"],
+        )
+        self.assertEqual(
+            shell_command("/bin/ksh93", "/tmp/x.sh"),
+            ["/bin/ksh93", "/tmp/x.sh"],
+        )
 
     def test_clean_powershell_env_removes_module_path_case_insensitively(self) -> None:
         original = {
@@ -66,6 +86,31 @@ class OracleEnvTests(unittest.TestCase):
         cleaned = clean_powershell_env(original)
         self.assertEqual(cleaned, {"PATH": "/usr/bin", "KEEP_ME": "value"})
         self.assertIn("PSModulePath", original)
+
+
+class VerifyInitTests(unittest.TestCase):
+    def test_specific_shells_do_not_fall_back_to_a_generic_bash(self) -> None:
+        import verify_init
+
+        bash = "/usr/bin/bash"
+        git_bash = r"C:\Program Files\Git\bin\bash.exe"
+        msys_bash = r"D:\msys2\usr\bin\bash.exe"
+        self.assertIsNone(verify_init.posix_target("zsh", [bash]))
+        self.assertIsNone(verify_init.posix_target("dash", [git_bash]))
+        self.assertIsNone(verify_init.posix_target("git-bash", [bash]))
+        self.assertIsNone(verify_init.posix_target("msys2", [git_bash]))
+        self.assertIsNotNone(verify_init.posix_target("posix", [bash]))
+        self.assertIsNotNone(verify_init.posix_target("git-bash", [git_bash]))
+        self.assertIsNotNone(verify_init.posix_target("msys2", [msys_bash]))
+
+    def test_msystem_prefix_parent_root_is_accepted_for_msys2(self) -> None:
+        import verify_init
+
+        root = os.path.abspath(os.path.join(os.getcwd(), "custom-shell-root"))
+        shell = os.path.join(root, "usr", "bin", "bash.exe")
+        prefix = os.path.join(root, "ucrt64")
+        with mock.patch.dict(os.environ, {"MSYSTEM_PREFIX": prefix}):
+            self.assertIsNotNone(verify_init.posix_target("msys2", [shell]))
 
 
 class CleanupTempsTests(unittest.TestCase):
@@ -86,6 +131,45 @@ class CleanupTempsTests(unittest.TestCase):
             missing = os.path.join(temp, "does-not-exist")
             verify_cmd_argv.cleanup_temps(missing, missing)
             self.assertTrue(os.path.isdir(temp))
+
+
+class VerifyCmdArgvTests(unittest.TestCase):
+    def test_cmd_quote_prefix_token_handles_cmd_syntax(self) -> None:
+        self.assertEqual(verify_cmd_argv.cmd_quote_prefix_token("python"), "python")
+        self.assertEqual(
+            verify_cmd_argv.cmd_quote_prefix_token(r"C:\A&B\python.exe"),
+            '^"C:\\A^&B\\python.exe^"',
+        )
+        self.assertEqual(
+            verify_cmd_argv.cmd_quote_prefix_token(r"C:\100%\python.exe"),
+            '^"C:\\100^%\\python.exe^"',
+        )
+
+    def test_redirect_failure_message_handles_timeout(self) -> None:
+        timeout = verify_cmd_argv.redirect_failure_message(None, None, "x")
+        self.assertIsNotNone(timeout)
+        self.assertIn("TIMEOUT/MISSING", timeout)
+        failed = subprocess.CompletedProcess(["cmd"], 1, b"", b"boom")
+        mismatch = verify_cmd_argv.redirect_failure_message(failed, None, "x")
+        self.assertIsNotNone(mismatch)
+        self.assertIn("MISMATCH", mismatch)
+
+    @unittest.skipUnless(os.name == "nt", "cmd.exe is Windows-only")
+    def test_temp_and_redirect_paths_with_ampersand_roundtrip(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="sw&audit-") as temp:
+            dump = os.path.join(temp, "dump.py")
+            with open(dump, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(verify_cmd_argv.DUMP)
+            self.assertEqual(verify_cmd_argv.cmd_roundtrip(['"a b"'], dump), ["a b"])
+            redirect = os.path.join(temp, "out&x.txt")
+            completed = verify_cmd_argv.run_cmd(
+                ['"a b"'], "dump.py", redirect, cwd=temp
+            )
+            self.assertIsNotNone(completed)
+            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertEqual(completed.stdout.strip(), b"")
+            with open(redirect, encoding="utf-8") as handle:
+                self.assertEqual(json.load(handle), ["a b"])
 
 
 class OracleSelectionTests(unittest.TestCase):
@@ -185,6 +269,16 @@ class CheckReleaseTests(unittest.TestCase):
         code, output = self.run_main()
         self.assertEqual(code, 1, output)
         self.assertIn("install block", output)
+
+    def test_stale_check_release_tag_example_fails(self) -> None:
+        self.write(
+            "README.md",
+            '# shellwords\n\n```moonbit\nimport {\n  "sjq497/shellwords@0.8.0",\n}\n```\n\n'
+            "```bash\npython3 scripts/check_release.py --tag v0.7.0 --require-clean\n```\n",
+        )
+        code, output = self.run_main()
+        self.assertEqual(code, 1, output)
+        self.assertIn("check_release.py --tag example", output)
 
     def test_mismatched_tag_and_ref_fail(self) -> None:
         code, output = self.run_main("--tag", "v0.7.0")
@@ -316,6 +410,51 @@ class ReleaseGitTests(unittest.TestCase):
         os.unlink(os.path.join(self.root, "with space 中文.txt"))
         code, output = self.run_main("--require-clean")
         self.assertEqual(code, 0, output)
+
+    def test_require_clean_detects_staged_and_unstaged_changes(self) -> None:
+        self.write("staged.txt", "staged\n")
+        self.git("add", "staged.txt")
+        code, output = self.run_main("--require-clean")
+        self.assertEqual(code, 1, output)
+        self.assertIn("staged.txt", output)
+        self.git("reset", "HEAD", "staged.txt")
+        os.unlink(os.path.join(self.root, "staged.txt"))
+        with open(os.path.join(self.root, "README.md"), "a", encoding="utf-8") as h:
+            h.write("\nunstaged edit\n")
+        code, output = self.run_main("--require-clean")
+        self.assertEqual(code, 1, output)
+        self.assertIn("README.md", output)
+
+    def test_git_env_overrides_do_not_redirect_clean_and_tag_checks(self) -> None:
+        # Decoy: our real root is clean and tagged. Point GIT_DIR/GIT_WORK_TREE
+        # at it while check_release.ROOT is a different dirty non-git tree.
+        self.git("tag", "-a", "v0.8.0", "-m", "decoy tag")
+        with tempfile.TemporaryDirectory() as other:
+            for name, text in {
+                "moon.mod": release_manifest("0.8.0"),
+                "README.md": '# shellwords\n\n```moonbit\nimport {\n  "sjq497/shellwords@0.8.0",\n}\n```\n',
+                "CHANGELOG.md": "## [0.8.0] - 2026-12-23\n",
+                "dirty-untracked.txt": "dirty\n",
+            }.items():
+                with open(os.path.join(other, name), "w", encoding="utf-8") as h:
+                    h.write(text)
+            check_release.ROOT = other
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "GIT_DIR": os.path.join(self.root, ".git"),
+                    "GIT_WORK_TREE": self.root,
+                    "GIT_INDEX_FILE": os.path.join(self.root, ".git", "index"),
+                },
+            ):
+                code, output = self.run_main(
+                    "--require-clean", "--require-tag-at-head"
+                )
+        self.assertEqual(code, 1, output)
+        self.assertIn("--require-clean", output)
+        self.assertTrue(
+            "not clean" in output or "not a git repository" in output, output
+        )
 
     def test_branch_ref_passes_and_malformed_ref_fails(self) -> None:
         branch = self.git("rev-parse", "--abbrev-ref", "HEAD")
